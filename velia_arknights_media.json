@@ -1,0 +1,332 @@
+{
+  "generatedAt": "2026-10-24T18:35:50.625Z",
+  "page": "https://ak.hypergryph.com/archive/video?utm_source=chatgpt.com",
+  "notes": "URLs may expire or require original site Referer. A URL being listed does not imply redistribution rights.",
+  "items": [
+    {
+      "id": 1,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/15b6e8ec2bf540d1e172ddfdd3924aba.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 2,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/9533da18c8a0f60b39504b3f99ae6f30.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "DOM inline background",
+        "CSS background",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 3,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/24674e91d76d89a18fefbc4ee68d6877.jpg",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/jpeg"
+    },
+    {
+      "id": 4,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/3f3102d21ddd237ddd4a0d6a2cdf972c.jpg",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/jpeg"
+    },
+    {
+      "id": 5,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/bf150b3025efb40d26ea2f26b020871e.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 6,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/4fda039debfd64a045a45ee02bfcdf53.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 7,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/d0a731493d600046e9178caa0502aaef.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 8,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/27907e4cc08f81b9f173a37c21a61e55.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 9,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/e4840e83d5d0070217877757b063070a.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 10,
+      "type": "cover",
+      "title": "VIEW NOW",
+      "url": "https://web.hycdn.cn/upload/image/20260806/13b2833ee26ded9da5b6d79b77e5677e.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 11,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/no_account_info.76c6b893.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 12,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/stroke_text-rhodes_island.5596996e.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 13,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/passport.ded87503.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 14,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/hg_web_sdk/lib/3.0.3/assets/copyright.738cc8f5e5180e9a20aa.png",
+      "sources": [
+        "DOM inline background",
+        "CSS background",
+        "Network css",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 15,
+      "type": "cover",
+      "title": "本网络游戏适合年满12周岁以上的用户使用； 为了您的健康，请合理控制游戏时间 抵制不良游戏拒绝盗版游戏注意自我保护谨防受骗上当 适度游戏益脑沉迷游戏伤身合理安排时间享受健康生活",
+      "url": "https://web.hycdn.cn/hg_web_sdk/lib/3.0.3/assets/age-tip.d3f95bcd751e47d767d6.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 16,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/wechat_avatar.4f536729.jpg",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/jpeg"
+    },
+    {
+      "id": 17,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/title_l.4ab94f2a.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 18,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/title_r.a8af1d6c.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 19,
+      "type": "cover",
+      "title": "",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/emulator_bg.359e4d5b.png",
+      "sources": [
+        "DOM inline background",
+        "CSS background",
+        "Network css",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 20,
+      "type": "cover",
+      "title": "MUMU模拟器",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/mumu_s.2331d244.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 21,
+      "type": "cover",
+      "title": "雷电模拟器",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/leidian_icon.8f0633e7.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 22,
+      "type": "cover",
+      "title": "关闭",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/close.31942709.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 23,
+      "type": "cover",
+      "title": "QR Code",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/akcode.79dc5907.png",
+      "sources": [
+        "DOM img.src",
+        "DOM img.currentSrc",
+        "Network img",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/png"
+    },
+    {
+      "id": 24,
+      "type": "cover",
+      "title": "VIEW NOW 2026 // 07 / 25 《明日方舟》SideStory「直到大地变成一颗酸橙」活动宣传PV VIEW NOW 2026 // 07 / 05 《明日方舟》全新故事「丛林症结」活动宣传PV VIEW NOW 2026 // 05 / 26 【明日方舟×怪物猎人】SideStory「泡影苍霆」活动宣传PV VIEW NOW 2026 /",
+      "url": "https://web.hycdn.cn/arknights/official/_next/static/media/bg.c03d00a6.jpg",
+      "sources": [
+        "CSS background",
+        "Network css",
+        "Network fetch"
+      ],
+      "status": "206 HTTP 可访问 / image/jpeg"
+    },
+    {
+      "id": 25,
+      "type": "video",
+      "title": "",
+      "url": "https://web.hycdn.cn/upload/video/20260806/d6eddfc98c64fb49f30501fa07f353f0.mp4",
+      "sources": [
+        "DOM video.src",
+        "DOM video.currentSrc",
+        "Network video"
+      ],
+      "status": "206 HTTP 可访问 / video/mp4"
+    }
+  ]
+}

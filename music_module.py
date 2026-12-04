@@ -4,6 +4,7 @@ The local directory holds music, preferences and the disposable ZIP cache.
 """
 
 import hashlib
+from difflib import SequenceMatcher
 import json
 import math
 import os
@@ -19,9 +20,10 @@ import unicodedata
 import wave
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import monster_siren_client as siren
+from music_metadata_store import MusicMetadataStore, FIELDS as METADATA_FIELDS
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, Property, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion
@@ -49,8 +51,10 @@ MUSIC_LIBRARY_DIR = LOCAL_DIR / "music"
 PREFERENCE_DIR = LOCAL_DIR / "preferences"
 CACHE_DIR = LOCAL_DIR / "cache"
 ARTWORK_DIR = LOCAL_DIR / "artwork_cache"
+LYRIC_CACHE_DIR = LOCAL_DIR / "lyrics"  # Persistent per-CID official LRC cache
 SETTINGS_FILE = PREFERENCE_DIR / "settings.json"
 LIBRARY_STATE_FILE = PREFERENCE_DIR / "library_state.json"
+DISCOVERY_FILTERS_FILE = PREFERENCE_DIR / "music_discovery_filters.json"
 APP_SETTINGS = {"language": "zh"}
 ACTIVE_THEME = "night"
 
@@ -187,6 +191,23 @@ class FloatingButton(QPushButton):
     def leaveEvent(self, event):
         self._animate_halo(0)
         super().leaveEvent(event)
+
+
+class SearchSubmitButton(FloatingButton):
+    """Vector magnifier icon: crisp at high DPI, inherits Velia hover halo."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor('#53647d' if ACTIVE_THEME == 'day' else '#d6deec')
+        painter.setPen(QPen(color, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        center_x = self.width() / 2.0 - 2
+        center_y = self.height() / 2.0 - 2
+        painter.drawEllipse(QRectF(center_x - 5.5, center_y - 5.5, 11, 11))
+        painter.drawLine(QPointF(center_x + 4.0, center_y + 4.0),
+                         QPointF(center_x + 9.5, center_y + 9.5))
+        painter.end()
 
 
 class VisibleComboBox(QComboBox):
@@ -1306,6 +1327,84 @@ class HomeLibraryBanner(HoverHomePanel):
         super().mouseReleaseEvent(event)
 
 
+# [Archived V11 advanced search] class FilterChipButton(QPushButton):
+#     """Compact checkable chip matching Velia's dark industrial UI."""
+# 
+#     def __init__(self, text='', parent=None):
+#         super().__init__(text, parent)
+#         self.setCheckable(True)
+#         self.setCursor(Qt.PointingHandCursor)
+#         self.setMinimumHeight(30)
+#         self.setStyleSheet("""
+#             QPushButton {
+#                 background:#26282c;
+#                 color:#ececec;
+#                 border:1px solid #424852;
+#                 border-radius:10px;
+#                 padding:6px 12px;
+#                 font-size:12px;
+#                 font-weight:600;
+#             }
+#             QPushButton:hover {
+#                 background:#31353b;
+#                 border-color:#6d7685;
+#             }
+#             QPushButton:pressed {
+#                 background:#1d2025;
+#                 padding-top:7px;
+#                 padding-bottom:5px;
+#             }
+#             QPushButton:checked {
+#                 background:#e8edf7;
+#                 color:#0f141d;
+#                 border-color:#e8edf7;
+#             }
+#         """)
+
+
+# [Archived V11 advanced search] class SearchResultCard(ClickableHomePanel):
+#     clickedIndex = Signal(int)
+# 
+#     def __init__(self, index, track, pixmap, parent=None):
+#         super().__init__(parent)
+#         self.index = index
+#         self.track = track
+#         self.setCursor(Qt.PointingHandCursor)
+#         self.setMinimumSize(190, 260)
+#         self.setStyleSheet(
+#             'QFrame { background:#11141a; border:1px solid #252d38; border-radius:22px; }')
+#         layout = QVBoxLayout(self)
+#         layout.setContentsMargins(14, 14, 14, 12)
+#         layout.setSpacing(9)
+#         self.cover_label = QLabel()
+#         self.cover_label.setAlignment(Qt.AlignCenter)
+#         self.cover_label.setFixedSize(160, 160)
+#         self.cover_label.setStyleSheet('background:#1d222b; border:1px solid #333a45; border-radius:18px;')
+#         self.cover_label.setPixmap(_rounded_cover(pixmap, 160, 18))
+#         layout.addWidget(self.cover_label, 0, Qt.AlignHCenter)
+#         self.title_label = QLabel(track.get('title', '—'))
+#         self.title_label.setWordWrap(True)
+#         self.title_label.setStyleSheet('font-size:14px; font-weight:700; color:#efefef; background:transparent; border:0;')
+#         layout.addWidget(self.title_label)
+#         meta_text = ' · '.join(x for x in [track.get('artist', ''), track.get('album', '')] if x)
+#         self.meta_label = QLabel(meta_text)
+#         self.meta_label.setWordWrap(True)
+#         self.meta_label.setStyleSheet('font-size:11px; color:#95a1b4; background:transparent; border:0;')
+#         layout.addWidget(self.meta_label)
+#         self.tag_label = QLabel('')
+#         self.tag_label.setWordWrap(True)
+#         self.tag_label.setStyleSheet('font-size:10px; color:#7e8898; background:transparent; border:0;')
+#         layout.addWidget(self.tag_label)
+#         layout.addStretch(1)
+# 
+#     def mouseReleaseEvent(self, event):
+#         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+#             self.clickedIndex.emit(self.index)
+#             event.accept()
+#             return
+#         super().mouseReleaseEvent(event)
+
+
 
 
 
@@ -1338,7 +1437,16 @@ class MusicPage(QWidget):
         self.local_tracks = []
         self.online_tracks = []
         self.source_kind = "online"
-        self.online_limit = 55
+        self.online_limit = 95
+        self._submitted_search_query = ''
+        self._playlist_visible_cache = None
+        self._playlist_rendered_entries = 0
+        self._playlist_total_entries = 0
+        # Keep scaled cover pixmaps in RAM instead of decoding on every redraw.
+        self._cover_pixmap_cache = {}
+        self._cover_pixmap_cache_max = 750
+        self._search_cache = {}
+        self._search_revision = 0
         self._more_scheduled = False
         self.network = NetworkResults(self)
         self.network.finished.connect(self._network_done)
@@ -1352,7 +1460,40 @@ class MusicPage(QWidget):
         self._saving_count = 0
         self._cover_pending = set()
         self._credits_pending = set()
+        self._lyric_pending = set()
+        self._lyric_state = {}  # cid -> loading / ready / absent / failed
+        self._lyric_errors = {}
+        self._album_preview_pending = set()
+        self._album_preview_done = set()
+        self._album_supplement_pending = set()
+        self._album_supplement_done = set()
+        self._album_scanned_at = {}
+        self._album_scan_cache_file = PREFERENCE_DIR / 'siren_scanned_albums.json'
+        try:
+            stored = json.loads(self._album_scan_cache_file.read_text(encoding='utf-8'))
+            if isinstance(stored, dict):
+                self._album_scanned_at = {str(k): float(v) for k, v in stored.items()
+                                          if str(k).isdigit() and isinstance(v, (int, float))}
+        except (ValueError, OSError, TypeError):
+            pass
+        self._albums_scanned_since_save = 0
+        self._album_scan_running = False
+        self._date_slider_active = False
+        self._date_unknown_active = False
+        self._date_month_index = 0
+        self._song_date_pending = set()
+        self._song_date_queue = []
+        self._song_date_scan_running = False
+        self._song_date_attempt_cache_file = PREFERENCE_DIR / 'siren_song_date_attempts.json'
+        try:
+            attempts = json.loads(self._song_date_attempt_cache_file.read_text(encoding='utf-8'))
+            self._song_date_attempts = attempts if isinstance(attempts, dict) else {}
+        except (ValueError, OSError):
+            self._song_date_attempts = {}
         self.album_expanded = set()
+        self._playlist_promoted_group = ''
+        self._playlist_promoted_track = ''
+        self._playlist_entry_widgets = {}
         self._cover_widgets = {}
         self.prts_cache_file = PREFERENCE_DIR / "prts_credits.json"
         self.saved_index_file = PREFERENCE_DIR / "siren_saved.json"
@@ -1366,6 +1507,14 @@ class MusicPage(QWidget):
             self.prts_cache = json.loads(self.prts_cache_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.prts_cache = {}
+        self.metadata_db = MusicMetadataStore(PREFERENCE_DIR / 'music_metadata.sqlite3')
+        # Discovery state must exist before the first catalogue/index signal.
+        # Legacy discovery JSON is superseded by the SQLite metadata index.
+        self.discovery_selected = {name: set() for name in (
+            'origin', 'author', 'year', 'style', 'language', 'kind')}
+        self.discovery_buttons = {}
+        self.discovery_results = []
+        self._discovery_visible_limit = 24
         self.search_index_file = PREFERENCE_DIR / 'prts_music_index.json'
         try:
             cached_index = json.loads(self.search_index_file.read_text(encoding='utf-8'))
@@ -1403,6 +1552,14 @@ class MusicPage(QWidget):
         self.player.playbackStateChanged.connect(self._play_state_changed)
         self.player.mediaStatusChanged.connect(self._media_status_changed)
 
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(180)
+        self._search_timer.timeout.connect(self._rebuild_playlist)
+        self._home_discovery_timer = QTimer(self)
+        self._home_discovery_timer.setSingleShot(True)
+        self._home_discovery_timer.setInterval(180)
+        # self._home_discovery_timer.timeout.connect(self._refresh_home_discovery_results)  # archived
         self._build_ui()
         self._load_customization()
         self._apply_theme()
@@ -1413,11 +1570,14 @@ class MusicPage(QWidget):
         self.daily_timer.start()
         QTimer.singleShot(0, self.reload_library)
         QTimer.singleShot(100, self._load_online_catalogue)
-        QTimer.singleShot(150, self._refresh_music_search_index)
+        # The retired advanced search stays in source but is not built or run.
+        # QTimer.singleShot(150, self._rebuild_discovery_facets)
+        # PRTS is optional: use cached index until explicitly refreshed in Settings.
+        # QTimer.singleShot(150, self._refresh_music_search_index)
 
     def _submit(self, kind, fn, *args):
         queue = (self.media_executor if kind.startswith(("audio:", "save:")) else
-                 self.metadata_executor if kind.startswith(("credits:", "catalogue", "wiki:", "music_index")) else self.executor)
+                 self.metadata_executor if kind.startswith(("credits:", "catalogue", "wiki:", "music_index", "album_preview:", "album_supplement:", "lyrics:")) else self.executor)
         future = queue.submit(fn, *args)
         def deliver(done):
             try:
@@ -1434,7 +1594,11 @@ class MusicPage(QWidget):
         try:
             cached = json.loads(snapshot.read_text(encoding="utf-8"))
             if isinstance(cached, list) and cached:
+                changed = sum(bool(self._recalculate_cached_asset_date(record))
+                              for record in cached if isinstance(record, dict))
                 self._install_online_catalogue(cached)
+                if changed:
+                    self._persist_expanded_catalogue()
         except (OSError, ValueError):
             pass
         self._submit("catalogue", siren.catalogue)
@@ -1442,6 +1606,48 @@ class MusicPage(QWidget):
     def _refresh_music_search_index(self):
         # Keep the cached associations usable offline and update them in one request.
         self._submit('music_index', siren.music_search_index)
+
+    @staticmethod
+    def _recalculate_cached_asset_date(record):
+        """Re-evaluate estimated album dates from ORIGINAL cover URL (V16).
+
+        Old -5d dates can survive several merges/caches. Never shift an
+        already-adjusted date a second time or change official API evidence.
+        """
+        if record.get('date_confidence') == 'confirmed':
+            return False
+        source = str(record.get('date_source') or '')
+        # Do not modify dates manually added from other evidence sources.
+        asset_source = source in ('cover_asset_path', 'cover_asset_path_minus_5d',
+                                  'cover_asset_path_minus_1d')
+        if source and not asset_source:
+            return False
+        cover_url = str(record.get('cover_url') or '')
+        evidence = siren.publication_evidence({'coverUrl': cover_url}) if cover_url else {}
+        if evidence.get('date') and evidence.get('source') == 'cover_asset_path_minus_1d':
+            expected = evidence['date']
+        elif source == 'cover_asset_path_minus_5d' and record.get('date'):
+            # Fallback for offline catalogue entries with no surviving cover URL.
+            try:
+                expected = (datetime.strptime(record['date'], '%Y-%m-%d')
+                            + timedelta(days=4)).strftime('%Y-%m-%d')
+            except (TypeError, ValueError):
+                return False
+        elif source == 'cover_asset_path' and record.get('date'):
+            try:
+                expected = (datetime.strptime(record['date'], '%Y-%m-%d')
+                            - timedelta(days=1)).strftime('%Y-%m-%d')
+            except (TypeError, ValueError):
+                return False
+        else:
+            return False
+        if (record.get('date') == expected
+                and source == 'cover_asset_path_minus_1d'
+                and record.get('date_confidence') == 'estimated'):
+            return False
+        record.update(date=expected, date_source='cover_asset_path_minus_1d',
+                      date_confidence='estimated')
+        return True
 
     def _install_online_catalogue(self, songs):
         if not isinstance(songs, list) or not songs:
@@ -1451,16 +1657,23 @@ class MusicPage(QWidget):
                    if self.source_kind == 'online' and 0 <= self.current_index < len(self.tracks) else None)
         new_tracks = []
         seen = set()
+        # Re-check existing in-memory records, too: a previous run may already
+        # have loaded old -5d estimates into the active track objects.
+        for old in previous.values():
+            self._recalculate_cached_asset_date(old)
         for s in songs:
+            s = dict(s)
+            self._recalculate_cached_asset_date(s)
             cid = str(s.get("cid", ""))
             if not cid.isdigit() or cid in seen:
                 continue
             seen.add(cid)
             if cid in previous:
                 track = previous[cid]
-                for field in ('title', 'artist', 'album', 'album_cid', 'cover_url'):
+                for field in ('title', 'artist', 'album', 'album_cid', 'cover_url', 'intro'):
                     if s.get(field):
                         track[field] = s[field]
+                self._merge_track_date_evidence(track, s)
                 new_tracks.append(track)
                 continue
             key = "siren/" + cid
@@ -1469,6 +1682,9 @@ class MusicPage(QWidget):
                 "title": s.get("title", "—"), "artist": s.get("artist", ""),
                 "album": s.get("album", ""), "album_cid": s.get("album_cid", ""),
                 "cover_url": s.get("cover_url", ""), "cover_bytes": None,
+                "date": s.get("date", ""), "date_source": s.get("date_source", ""),
+                "date_confidence": s.get("date_confidence", ""),
+                "intro": s.get("intro", ""),
                 "cover_desc": TXT("塞壬唱片", "Monster Siren"), "track": "", "year": "",
                 "duration_ms": 0, "lyrics": [],
                 "kind": "ost" if re.search(r"OST\s*$", s.get("album", ""), re.I) else "other",
@@ -1482,6 +1698,12 @@ class MusicPage(QWidget):
         # A partial catalogue response must never delete cached songs. Keep the
         # existing order, append new IDs, and reuse track objects held by playback.
         self.online_tracks = list(previous.values()) + [track for track in new_tracks if track['cid'] not in previous]
+        self.metadata_db.sync_catalogue(self.online_tracks)
+        self._refresh_date_slider_limits()
+        self._bootstrap_metadata_from_cache()
+        if hasattr(self, 'metadata_picker'):
+            self._update_metadata_picker()
+        self._search_cache.clear()
         if self.source_kind == "online":
             self.tracks = self.online_tracks
             self.current_index = (self.tracks.index(current) if current in self.tracks else -1)
@@ -1490,15 +1712,218 @@ class MusicPage(QWidget):
             if self.current_index < 0 and self.tracks:
                 self.select_track(0, autoplay=False)
         self._refresh_daily_song()
+        self._refresh_latest_songs()
         return True
 
+    def _bootstrap_metadata_from_cache(self):
+        """Merge only supported local facts, never call PRTS during classification."""
+        for track in self.online_tracks:
+            cid = str(track.get('cid') or '')
+            title = str(track.get('title') or '')
+            album = str(track.get('album') or '')
+            lookup = self._discovery_norm(title)
+            rec = self.music_search_index.get(lookup, {})
+            if not isinstance(rec, dict):
+                rec = {}
+            credits = self.prts_cache.get(cid, {})
+            if not isinstance(credits, dict):
+                credits = {}
+            ids = rec.get('operator_ids') if isinstance(rec.get('operator_ids'), list) else []
+            origin = ''
+            if len(ids) == 1:
+                profiles = self.music_search_index.get('__operator_profiles__', {})
+                profile = profiles.get(ids[0], {}) if isinstance(profiles, dict) else {}
+                if isinstance(profile, dict):
+                    origin = str(profile.get('nation') or '')
+            # A year in PRTS is a release date, not necessarily composition year.
+            year = str(credits.get('year') or rec.get('year') or '')
+            kind = str(credits.get('kind') or '').upper()
+            if not kind or kind == 'OTHER':
+                kind = 'OST' if re.search(r'(?:OST|原声带|Original Soundtrack)\s*$', album, re.I) else ''
+            self.metadata_db.enrich(cid, {
+                'origin': origin,
+                'author': credits.get('composer') or '',
+                'year': year,
+                'style': credits.get('genre') or credits.get('style') or '',
+                'language': credits.get('language') or '',
+                'kind': kind,
+            }, source='cached PRTS / album', source_url=credits.get('url') or '')
+
+    @staticmethod
+    def _official_lyrics_job(cid):
+        """Fetch official LRC without downloading audio, caching by stable CID.
+
+        A missing lyricUrl is not a networking failure: many instrumental
+        releases contain no official lyric file. Never invent lyric lines.
+        """
+        cid = str(cid)
+        if not cid.isdigit():
+            return 'failed', [], 'invalid song id'
+        LYRIC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cached = LYRIC_CACHE_DIR / (cid + '.lrc')
+        if cached.is_file():
+            parsed = _parse_lrc(cached)
+            if parsed:
+                return 'ready', parsed, ''
+        last_error = ''
+        for attempt in range(3):
+            try:
+                detail = siren.song_detail(cid)
+                lyric_url = detail.get('lyricUrl') or detail.get('lyricURL') or ''
+                if not lyric_url:
+                    return 'absent', [], ''
+                raw = siren.fetch_bytes(lyric_url, 4 * 1024 * 1024)
+                if not raw:
+                    raise ValueError('official lyric file is empty')
+                # Atomic write prevents interrupted requests from poisoning the cache.
+                temp = cached.with_suffix('.lrc.part')
+                try:
+                    temp.write_bytes(raw)
+                    lyrics = _parse_lrc(temp)
+                    if not lyrics:
+                        # Official lyrics may be plain text without LRC timestamps.
+                        content = raw.decode('utf-8-sig', errors='replace')
+                        lines = [line.strip() for line in content.splitlines()
+                                 if line.strip() and not re.match(r'^\[(?:ar|al|ti|by|offset):', line.strip(), re.I)]
+                        if (lines and not all(line.startswith('[') for line in lines)
+                                and not re.search(r'<html|<!doctype|\"code\"\s*:', content[:600], re.I)):
+                            lyrics = [(0, lines[:120])]
+                    if not lyrics:
+                        raise ValueError('official lyric format could not be parsed')
+                    temp.replace(cached)
+                    return 'ready', lyrics, ''
+                finally:
+                    temp.unlink(missing_ok=True)
+            except Exception as exc:
+                last_error = str(exc)
+                if attempt < 2:
+                    time.sleep(0.4 * (attempt + 1))
+        return 'failed', [], last_error[:160]
+
+    def _request_official_lyrics(self, track):
+        """Resolve lyrics for every selected online song, even without play."""
+        if not track.get('online'):
+            return
+        cid = str(track.get('cid') or '')
+        if not cid.isdigit():
+            return
+        existing = track.get('lyrics') or []
+        if existing:
+            self._lyric_state[cid] = 'ready'
+            return
+        if cid in self._lyric_pending:
+            return
+        if self._lyric_state.get(cid) == 'absent':
+            return
+        cached = LYRIC_CACHE_DIR / (cid + '.lrc')
+        if cached.is_file():
+            parsed = _parse_lrc(cached)
+            if parsed:
+                track['lyrics'] = parsed
+                self._lyric_state[cid] = 'ready'
+                if 0 <= self.current_index < len(self.tracks) and self.tracks[self.current_index] is track:
+                    self.current_lyrics = parsed
+                    self._update_lyric_roller(-1)
+                return
+        self._lyric_pending.add(cid)
+        self._lyric_state[cid] = 'loading'
+        self._submit('lyrics:' + cid, self._official_lyrics_job, cid)
+
     def _network_done(self, kind, value, error):
+        if kind.startswith('lyrics:'):
+            cid = kind.split(':', 1)[1]
+            self._lyric_pending.discard(cid)
+            if error:
+                state, lyrics, reason = 'failed', [], str(error)
+            elif isinstance(value, tuple) and len(value) == 3:
+                state, lyrics, reason = value
+            else:
+                state, lyrics, reason = 'failed', [], 'unexpected lyrics response'
+            self._lyric_state[cid] = state
+            if reason:
+                self._lyric_errors[cid] = reason
+            track = next((item for item in self.online_tracks
+                          if str(item.get('cid')) == cid), None)
+            if track is not None and state == 'ready' and lyrics:
+                track['lyrics'] = lyrics
+            if (track is not None and self.current_index >= 0
+                    and self.current_index < len(self.tracks)
+                    and self.tracks[self.current_index] is track):
+                self.current_lyrics = track.get('lyrics', [])
+                self.current_lyric_index = -1
+                if self.current_lyrics and self.player.position() > 0:
+                    self._position_changed(self.player.position())
+                else:
+                    self._update_lyric_roller(-1)
+            return
+        if kind == 'album_directory':
+            if error:
+                self._album_scan_running = False
+                return
+            self._begin_album_scan(value or [])
+            return
+        if kind.startswith('album_preview:'):
+            album_id = kind.split(':', 1)[1]
+            self._album_preview_pending.discard(album_id)
+            if not error:
+                self._album_preview_done.add(album_id)
+            if not error and isinstance(value, dict):
+                self._apply_album_supplement({'album_cid': album_id, 'songs': [
+                    {'cid': t.get('cid'), 'intro': value.get('intro') or '',
+                     'album_cid': album_id,
+                     **{k: siren.publication_evidence(value).get(key, '')
+                        for k, key in (('date','date'),('date_source','source'),('date_confidence','confidence'))}}
+                    for t in value.get('songs', []) or []]})
+            return
+        if kind.startswith('album_supplement:'):
+            album_id = kind.split(':', 1)[1]
+            self._album_supplement_pending.discard(album_id)
+            self._album_supplement_done.add(album_id)
+            if not error:
+                self._apply_album_supplement(value)
+                self._album_scanned_at[album_id] = time.time()
+                self._albums_scanned_since_save += 1
+                if self._albums_scanned_since_save >= 15:
+                    self._persist_expanded_catalogue()
+                    self._albums_scanned_since_save = 0
+            if self._album_scan_queue:
+                QTimer.singleShot(300, self._scan_next_album)
+            elif not self._album_supplement_pending:
+                self._album_scan_running = False
+                self._persist_expanded_catalogue()
+                self._start_unknown_song_date_scan()
+            return
+        if kind.startswith('song_date:'):
+            cid = kind.split(':', 1)[1]
+            self._song_date_pending.discard(cid)
+            # Record attempts for bounded retries rather than hammering the API.
+            self._song_date_attempts[cid] = time.time()
+            if not error and isinstance(value, dict):
+                track = next((t for t in self.online_tracks if t['cid'] == cid), None)
+                if track is not None and self._merge_track_date_evidence(track, value):
+                    if self._date_slider_active or self._date_unknown_active:
+                        self._search_timer.start()
+            if not self._song_date_queue and not self._song_date_pending:
+                self._song_date_scan_running = False
+                self._persist_expanded_catalogue()
+                try:
+                    _write_json(self._song_date_attempt_cache_file, self._song_date_attempts)
+                except OSError:
+                    pass
+            else:
+                QTimer.singleShot(250, self._next_unknown_song_date)
+            self._update_date_filter_label()
+            return
         if kind == 'music_index':
             if not error and isinstance(value, dict) and value:
                 self.music_search_index = value
+                self._search_cache.clear()
                 _write_json(self.search_index_file, value)
+                self._bootstrap_metadata_from_cache()
                 if self.source_kind == 'online' and self.search_box.text().strip():
                     self._rebuild_playlist()
+                # self._rebuild_discovery_facets()
+                # self._refresh_home_discovery_results()
                 self._refresh_daily_song()
             return
         if kind.startswith('daily_intro:'):
@@ -1507,7 +1932,10 @@ class MusicPage(QWidget):
                 track = next((t for t in self.online_tracks if t['cid'] == cid), None)
                 if track:
                     track['intro'] = value.get('intro', '')
-                    if cid == getattr(self, 'home_daily_cid', None):
+                    latest_label = getattr(self, '_home_latest_cover_labels', {}).get(cid)
+                if latest_label is not None:
+                    latest_label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
+                if cid == getattr(self, 'home_daily_cid', None):
                         self._refresh_daily_song()
             return
         if kind == "catalogue":
@@ -1521,9 +1949,10 @@ class MusicPage(QWidget):
                 # Cache the union, so an incomplete response cannot replace a
                 # complete catalogue on the next startup.
                 catalogue = [{key: t.get(key, '') for key in
-                              ('cid', 'title', 'artist', 'album', 'album_cid', 'cover_url')}
+                              ('cid', 'title', 'artist', 'album', 'album_cid', 'cover_url', 'date', 'date_source', 'date_confidence', 'intro')}
                              for t in self.online_tracks]
                 _write_json(PREFERENCE_DIR / 'siren_catalogue.json', catalogue)
+                QTimer.singleShot(900, self._scan_album_supplements)
         elif kind.startswith("cover:"):
             cid = kind.split(":", 1)[1]
             self._cover_pending.discard(cid)
@@ -1533,11 +1962,16 @@ class MusicPage(QWidget):
                 for track in self.online_tracks:
                     if track["cid"] == cid:
                         track["cover_bytes"] = value
+                        for cover_key in [key for key in self._cover_pixmap_cache if key[0] == cid]:
+                            self._cover_pixmap_cache.pop(cover_key, None)
                         if self.source_kind == "online" and self.current_index >= 0 and self.tracks[self.current_index] is track:
                             self.hero_cover.setPixmap(_rounded_cover(self._pixmap_for_track(track, 112), 112, 17))
                         break
-                for label, size, radius in self._cover_widgets.get(cid, []):
+                for label, size, radius in list(self._cover_widgets.get(cid, [])):
                     label.setPixmap(_rounded_cover(self._pixmap_for_track(track, size), size, radius))
+                latest_label = getattr(self, '_home_latest_cover_labels', {}).get(cid)
+                if latest_label is not None:
+                    latest_label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
                 if cid == getattr(self, 'home_daily_cid', None):
                     self.home_daily_cover.setText('')
                     self.home_daily_cover.setPixmap(_rounded_cover(self._pixmap_for_track(track, 144), 144, 17))
@@ -1560,12 +1994,15 @@ class MusicPage(QWidget):
                 if row.track is track:
                     row.sync_download_state()
             path, detail, album, lyrics = value
-            track["lyrics"] = lyrics
+            # Lyrics are independently fetched and cached; an audio response
+            # without lyrics must not erase lyrics that arrived first.
+            if lyrics:
+                track["lyrics"] = lyrics
             track["track"] = str(next((i for i, x in enumerate(album.get("songs", [])) if str(x.get("cid")) == cid), -1) + 1) if album else ""
-            track["intro"] = (album or {}).get("intro", "")
+            track["intro"] = (album or {}).get("intro", "") or track.get('intro', '')
             if not track["intro"]:
                 self._submit("wiki:" + token, siren.wiki_fallback, track["title"])
-            self.current_lyrics = lyrics
+            self.current_lyrics = track.get("lyrics", [])
             self._update_lyric_roller(-1)
             self._show_track_details(track)
             self.player.setSource(QUrl.fromLocalFile(str(path)))
@@ -1586,6 +2023,15 @@ class MusicPage(QWidget):
             self._credits_pending.discard(key)
             if not error and isinstance(value, dict):
                 self.prts_cache[key] = value
+                if isinstance(value, dict):
+                    self.metadata_db.enrich(key, {
+                        'author': value.get('composer') or '',
+                        'year': value.get('year') or '',
+                        'language': value.get('language') or '',
+                        'style': value.get('genre') or value.get('style') or '',
+                        'kind': value.get('kind') or ''},
+                        source='cached PRTS', source_url=value.get('url') or '')
+                self._search_cache.clear()
                 try:
                     _write_json(self.prts_cache_file, self.prts_cache)
                 except OSError:
@@ -1593,6 +2039,7 @@ class MusicPage(QWidget):
             for track in (*self.online_tracks, *self.local_tracks):
                 if self._credits_key(track) == key:
                     self._apply_credits(track, value if isinstance(value, dict) else {})
+                    self._update_track_discovery_cache(track)
             if key == getattr(self, 'home_daily_cid', None):
                 self._refresh_daily_song()
             if self._pending_metadata_save == key:
@@ -1654,7 +2101,7 @@ class MusicPage(QWidget):
         cached = self.prts_cache.get(key, {})
         if cached:
             self._apply_credits(track, cached)
-        if cached.get('metadata_version', 0) < 3 and key not in self._credits_pending:
+        if not cached and bool(self.settings_store.value('auto_prts_credits', False)) and key not in self._credits_pending:
             self._credits_pending.add(key)
             self._submit('credits:' + key, siren.prts_credits, track['title'], track['album'])
 
@@ -1673,25 +2120,19 @@ class MusicPage(QWidget):
             suffix = ".wav"
         path = CACHE_DIR / "siren" / "audio" / (cid + suffix)
         siren.download(url, path)
-        lyrics = []
-        if detail.get("lyricUrl"):
-            try:
-                raw = siren.fetch_bytes(detail["lyricUrl"], 2 * 1024 * 1024)
-                lrc = path.with_suffix(".lrc")
-                lrc.write_bytes(raw)
-                lyrics = _parse_lrc(lrc)
-            except Exception:
-                pass
-        return path, detail, album, lyrics
+        # Lyrics download independently, including when autoplay is disabled.
+        return path, detail, album, []
 
     def _switch_source(self, index):
         self._selection_token += 1
         self.player.stop()
         self.player.setSource(QUrl())
         self.source_kind = self.source_combo.itemData(index)
+        self._playlist_promoted_group = ''
+        self._playlist_promoted_track = ''
         self.tracks = self.online_tracks if self.source_kind == "online" else self.local_tracks
         self.current_index = -1
-        self.online_limit = 55
+        self.online_limit = 95
         self._rebuild_playlist()
         self._refresh_daily_song()
         self.scan_status.setText(TXT(f"已列出 {len(self.tracks)} 首歌曲", f"{len(self.tracks)} tracks available"))
@@ -1723,14 +2164,23 @@ class MusicPage(QWidget):
         self.clear_cache_btn.setEnabled(False)
         self.refresh_btn.setEnabled(False)
         self.scan_status.setText(TXT("后台整理并保存标准歌曲包…", "Creating song package in background…"))
+        lyric_path = LYRIC_CACHE_DIR / (str(track['cid']) + '.lrc')
+        if not lyric_path.is_file():
+            lyric_path = source.with_suffix('.lrc')
         self._submit("save:" + track["cid"], siren.save_ep_zip, dict(track), source,
-                     source.with_suffix(".lrc"), MUSIC_LIBRARY_DIR / "Monster Siren",
+                     lyric_path, MUSIC_LIBRARY_DIR / "Monster Siren",
                      bool(self.compress_check.isChecked()),
                      int(self.bitrate_combo.currentData()), int(self.sample_combo.currentData()))
 
     def _show_track_details(self, track):
         for key, name in (("Album", "album"), ("Track", "track"), ("Year", "year"), ("Cover", "cover_desc")):
             self.detail_values[key].setText(str(track.get(name) or "—"))
+        if track.get('date'):
+            date_label = track['date'][:7]
+            if track.get('date_confidence') == 'estimated':
+                date_label = track['date'][:10]
+                date_label += TXT('（资源日 -1 天，估计）', ' (asset date -1 day, estimated)')
+            self.detail_values['Year'].setText(date_label)
         intro = track.get("intro") or ""
         self.album_intro.setText(re.sub(r"<[^>]+>", "", intro)[:500])
         self.album_intro.setToolTip(track.get("intro_source") or
@@ -1811,7 +2261,7 @@ class MusicPage(QWidget):
         self.open_preference_btn.setText(TXT("打开偏好设置文件夹", "Open Preferences Folder"))
         self.source_combo.setItemText(0, TXT("塞壬唱片 · 在线", "Monster Siren · Online"))
         self.source_combo.setItemText(1, TXT("本地音乐", "Local Music"))
-        self.search_box.setPlaceholderText(TXT("搜索歌曲、干员 EP 或活动 OST…", "Search tracks, operator EPs or event OSTs…"))
+        self.search_box.setPlaceholderText(TXT("搜索曲名、干员中英文名、EP / OP / ED / OST…", "Search tracks, operators (CN/EN), EP / OP / ED / OST…"))
         self.save_online_btn.setText(TXT("保存到本地", "Save Locally"))
         self.compress_check.setText(TXT("后台转为 MP3 并压缩", "Convert to MP3 in background"))
         self.clear_cache_btn.setText(TXT("一键清理临时歌曲缓存", "Clear Temporary Song Cache"))
@@ -1896,6 +2346,9 @@ class MusicPage(QWidget):
                                  (('#d8e2ef', '#8699af') if day else ('#303a4d', '#69758a')))
         self.home_daily_cover.setStyleSheet('background:%s; border:1px dashed %s; border-radius:17px;' %
                                             (('#d8e2ef', '#8699af') if day else ('#303a4d', '#69758a')))
+        # Rebuild the six lightweight cards to match the active day/night palette.
+        self._home_latest_ids = ()
+        self._refresh_latest_songs()
         self.setStyleSheet("QWidget#root { background: #f3f5f8; }" if ACTIVE_THEME == "day"
                            else "QWidget#root { background: #070707; }")
         self.update()
@@ -1920,6 +2373,7 @@ class MusicPage(QWidget):
         self.settings_content_stack.setCurrentIndex(index)
         self.system_nav.setChecked(index == 0)
         self.customize_nav.setChecked(index == 1)
+        self.metadata_nav.setChecked(index == 2)
 
     def _track_key(self, path):
         if isinstance(path, str) and path.startswith("siren/"):
@@ -2302,11 +2756,273 @@ class MusicPage(QWidget):
         self.main_stack.addWidget(self._build_player_view())
         self.main_stack.addWidget(self._build_settings_view())
         self.main_stack.addWidget(self._build_home_view())
+        # Archived advanced search V11, retained as commented-out UI.
+        # self.main_stack.addWidget(self._build_discovery_view())
+        self.main_stack.addWidget(self._build_date_filter_view())
         self._page_before_settings = 2
         self.home_btn = FloatingButton(TXT("主页", "Home"))
         self.home_btn.clicked.connect(lambda: self.main_stack.setCurrentIndex(2))
         top.insertWidget(1, self.home_btn)
         self.main_stack.setCurrentIndex(2)
+
+
+    def _build_date_filter_view(self):
+        page = QWidget()
+        frame = QVBoxLayout(page)
+        frame.setContentsMargins(34, 32, 34, 32)
+        frame.setSpacing(18)
+        title = QLabel(TXT('按发行月份筛选', 'Release Month Filter'))
+        title.setStyleSheet('font-size:25px;font-weight:700;')
+        frame.addWidget(title)
+        note = QLabel(TXT('优先使用官方明确日期；若只有封面资源路径，将其标记为估计月份。日期不明的歌曲不计入单月筛选。',
+                          'Prefer explicit official dates. Asset-path dates are estimated. Undated songs are excluded from monthly matches.'))
+        note.setWordWrap(True)
+        frame.addWidget(note)
+        self.date_month_label = QLabel('')
+        self.date_month_label.setStyleSheet('font-size:21px;font-weight:700;')
+        frame.addWidget(self.date_month_label)
+        self.date_month_slider = QSlider(Qt.Horizontal)
+        self.date_month_slider.setMinimum(0)
+        self.date_month_slider.setMaximum(0)
+        self.date_month_slider.setSingleStep(1)
+        self.date_month_slider.setPageStep(12)
+        self.date_month_slider.valueChanged.connect(self._date_filter_changed)
+        self.date_month_slider.sliderReleased.connect(
+            lambda: self._date_filter_changed(self.date_month_slider.value()))
+        frame.addWidget(self.date_month_slider)
+        self.date_filter_count = QLabel('')
+        frame.addWidget(self.date_filter_count)
+        self.date_index_stats = QLabel('')
+        self.date_index_stats.setWordWrap(True)
+        frame.addWidget(self.date_index_stats)
+        actions = QHBoxLayout()
+        self.date_clear_btn = FloatingButton(TXT('全部月份', 'All Months'))
+        self.date_clear_btn.clicked.connect(self._clear_date_filter)
+        actions.addWidget(self.date_clear_btn)
+        self.date_unknown_btn = FloatingButton(TXT('未知日期', 'Unknown Date'))
+        self.date_unknown_btn.clicked.connect(self._select_unknown_dates)
+        actions.addWidget(self.date_unknown_btn)
+        back = FloatingButton(TXT('返回歌单', 'Back to Library'))
+        back.clicked.connect(lambda: self.main_stack.setCurrentIndex(0))
+        actions.addWidget(back)
+        actions.addStretch(1)
+        frame.addLayout(actions)
+        frame.addStretch(1)
+        return page
+
+    def _month_number(self, iso_date):
+        try:
+            value = str(iso_date or '')
+            if len(value) < 7:
+                return None
+            dt = datetime.strptime(value[:7], '%Y-%m')
+            return dt.year * 12 + dt.month - 1
+        except (ValueError, TypeError):
+            return None
+
+    def _refresh_date_slider_limits(self):
+        if not hasattr(self, 'date_month_slider'):
+            return
+        months = [self._month_number(t.get('date')) for t in self.online_tracks]
+        months = [value for value in months if value is not None]
+        current = date.today().year * 12 + date.today().month - 1
+        self._date_month_base = min(months) if months else 2019 * 12
+        # Keep the slider's right edge at the computer's current month.
+        last = current
+        slider = self.date_month_slider
+        old_month = getattr(self, '_date_month_index', current)
+        slider.blockSignals(True)
+        slider.setMaximum(max(0, last - self._date_month_base))
+        if not getattr(self, '_date_slider_initialized', False):
+            # Display the current month on the knob, but start in All Months mode.
+            slider.setValue(max(0, min(current - self._date_month_base, slider.maximum())))
+            self._date_slider_initialized = True
+        else:
+            slider.setValue(max(0, min(old_month - self._date_month_base, slider.maximum())))
+        slider.blockSignals(False)
+        self._update_date_filter_label()
+
+    def _open_date_filter(self):
+        self._refresh_date_slider_limits()
+        self.main_stack.setCurrentIndex(3)
+
+    def _date_filter_changed(self, position):
+        if not getattr(self, '_date_slider_initialized', False):
+            return
+        self._date_slider_active = True
+        self._date_unknown_active = False
+        self._update_date_filter_label()
+        self._search_changed()
+
+    def _clear_date_filter(self):
+        self._date_slider_active = False
+        self._date_unknown_active = False
+        self._update_date_filter_label()
+        self._search_changed()
+
+    def _select_unknown_dates(self):
+        self._date_slider_active = False
+        self._date_unknown_active = True
+        self._update_date_filter_label()
+        self._search_changed()
+
+    def _update_date_filter_label(self):
+        if not hasattr(self, 'date_month_label'):
+            return
+        pos = getattr(self, '_date_month_base', 2019 * 12) + self.date_month_slider.value()
+        year, index = divmod(pos, 12)
+        self._date_month_index = pos
+        total = len(self.online_tracks)
+        recognized = [t for t in self.online_tracks if self._month_number(t.get('date')) is not None]
+        unknown_count = total - len(recognized)
+        confirmed_count = sum(t.get('date_confidence') == 'confirmed' for t in recognized)
+        estimated_count = len(recognized) - confirmed_count
+        self.date_index_stats.setText(TXT(
+            f'日期索引：{len(recognized)} / {total} 首 · 官方 {confirmed_count} · 估计 {estimated_count} · 未知 {unknown_count}',
+            f'Dates indexed: {len(recognized)} / {total} · official {confirmed_count} · estimated {estimated_count} · unknown {unknown_count}'))
+        self.date_unknown_btn.setText(TXT(f'未知日期（{unknown_count}）', f'Unknown Dates ({unknown_count})'))
+        if self._date_unknown_active:
+            self.date_month_label.setText(TXT('未知日期', 'Unknown Dates'))
+            self.date_filter_count.setText(TXT(f'{unknown_count} 首尚未确定发行月份',
+                                               f'{unknown_count} tracks without a release month'))
+            self.date_filter_button.setText(TXT('未知', 'Unknown'))
+        elif self._date_slider_active:
+            self.date_month_label.setText(TXT(f'{year} 年 {index+1:02d} 月', f'{year}-{index+1:02d}'))
+            matched = [t for t in recognized if self._month_number(t.get('date')) == pos]
+            confirmed = sum(t.get('date_confidence') == 'confirmed' for t in matched)
+            self.date_filter_count.setText(TXT(f'{len(matched)} 首（官方日期 {confirmed}，估计 {len(matched)-confirmed}）',
+                                               f'{len(matched)} tracks ({confirmed} official; {len(matched)-confirmed} estimated)'))
+            self.date_filter_button.setText(TXT(f'{year}/{index+1:02d}', f'{year}/{index+1:02d}'))
+        else:
+            self.date_month_label.setText(TXT(f'全部月份 · 当前滑块位置 {year} 年 {index+1:02d} 月',
+                                              f'All months · knob at {year}-{index+1:02d}'))
+            self.date_filter_count.setText(TXT(f'当前显示全部 {total} 首；拖动滑块选择月份',
+                                               f'All {total} tracks; move the slider to filter'))
+            self.date_filter_button.setText(TXT('筛选', 'Filter'))
+
+    def _scan_album_supplements(self):
+        if self._album_scan_running:
+            return
+        self._album_scan_running = True
+        self._submit('album_directory', siren.album_cids)
+
+    def _begin_album_scan(self, albums):
+        remaining = [cid for cid in albums if cid not in self._album_supplement_pending
+                     and cid not in self._album_supplement_done
+                     and time.time() - self._album_scanned_at.get(cid, 0) > 7 * 86400]
+        if not remaining:
+            self._album_scan_running = False
+            self._start_unknown_song_date_scan()
+            return
+        self._album_scan_running = True
+        # Queue one album per event loop tick; metadata pool handles network I/O.
+        self._album_scan_queue = remaining
+        self._scan_next_album()
+
+    def _scan_next_album(self):
+        if not self._album_scan_queue:
+            if not self._album_supplement_pending:
+                self._album_scan_running = False
+                self._start_unknown_song_date_scan()
+            return
+        # Limit concurrent requests to avoid overloading the public API.
+        if len(self._album_supplement_pending) >= 2:
+            return
+        album_cid = self._album_scan_queue.pop(0)
+        self._album_supplement_pending.add(album_cid)
+        self._submit('album_supplement:' + album_cid, siren.album_supplement, album_cid)
+        if self._album_scan_queue and len(self._album_supplement_pending) < 2:
+            QTimer.singleShot(350, self._scan_next_album)
+
+    def _persist_expanded_catalogue(self):
+        fields = ('cid', 'title', 'artist', 'album', 'album_cid', 'cover_url',
+                  'date', 'date_source', 'date_confidence', 'intro')
+        records = [{key: t.get(key, '') for key in fields} for t in self.online_tracks]
+        try:
+            _write_json(PREFERENCE_DIR / 'siren_catalogue.json', records)
+            _write_json(self._album_scan_cache_file, self._album_scanned_at)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _merge_track_date_evidence(track, update):
+        """Never replace an official timestamp with a weaker path estimate."""
+        new_date = str(update.get('date') or '')
+        if not new_date:
+            return False
+        current_date = str(track.get('date') or '')
+        old_verified = track.get('date_confidence') == 'confirmed'
+        new_verified = update.get('date_confidence') == 'confirmed'
+        if current_date and old_verified and not new_verified:
+            return False
+        if current_date and not new_verified and track.get('date_source') == update.get('date_source'):
+            if current_date == new_date:
+                return False
+        # A confirmed date supersedes an estimate; empty dates are always filled.
+        if current_date and not new_verified and old_verified:
+            return False
+        for key in ('date', 'date_source', 'date_confidence'):
+            track[key] = update.get(key, '')
+        return True
+
+    def _start_unknown_song_date_scan(self):
+        """Check remaining undated song-details asynchronously and cache attempts."""
+        if self._song_date_scan_running:
+            return
+        current = time.time()
+        unknown = [t['cid'] for t in self.online_tracks
+                   if not self._month_number(t.get('date')) and t.get('cid')
+                   and current - float(self._song_date_attempts.get(t['cid'], 0)) > 7 * 86400]
+        if not unknown:
+            self._update_date_filter_label()
+            return
+        self._song_date_scan_running = True
+        self._song_date_queue = unknown
+        self._next_unknown_song_date()
+
+    def _next_unknown_song_date(self):
+        if not self._song_date_scan_running:
+            return
+        while self._song_date_queue and len(self._song_date_pending) < 2:
+            cid = self._song_date_queue.pop(0)
+            if cid in self._song_date_pending:
+                continue
+            self._song_date_pending.add(cid)
+            self._submit('song_date:' + cid, siren.song_date_supplement, cid)
+        if not self._song_date_queue and not self._song_date_pending:
+            self._song_date_scan_running = False
+
+    def _apply_album_supplement(self, payload):
+        if not isinstance(payload, dict):
+            return
+        album_id = str(payload.get('album_cid') or '')
+        songs = payload.get('songs') or []
+        if not isinstance(songs, list):
+            return
+        known = {t['cid']: t for t in self.online_tracks}
+        revised = []
+        for song in songs:
+            song = dict(song)
+            self._recalculate_cached_asset_date(song)
+            cid = str(song.get('cid') or '')
+            if not cid.isdigit():
+                continue
+            old = known.get(cid)
+            if old is not None:
+                for field in ('intro','cover_url','album','album_cid'):
+                    if song.get(field) and not old.get(field):
+                        old[field] = song[field]
+                self._merge_track_date_evidence(old, song)
+            else:
+                revised.append(song)
+        if revised:
+            self._install_online_catalogue(revised)
+        if self._date_slider_active or self._date_unknown_active:
+            self._search_timer.start()
+        if self.current_index >= 0 and self.tracks[self.current_index].get('album_cid') == album_id:
+            self._show_track_details(self.tracks[self.current_index])
+        self._refresh_date_slider_limits()
+        self._refresh_latest_songs()
 
     def _home_panel(self, title, artwork=False):
         panel = HomeArtworkPanel() if artwork else HoverHomePanel()
@@ -2332,6 +3048,46 @@ class MusicPage(QWidget):
         heading = self._localized_label('欢迎来到 Velia', 'Welcome to Velia')
         heading.setStyleSheet('font-size:29px; font-weight:700;')
         layout.addWidget(heading)
+
+        # Latest additions: use the raw asset date, never the inferred release date.
+        latest, latest_layout, self.home_latest_heading = self._home_panel(
+            TXT('信鸽推送 · 最新歌曲', 'Pigeon Post · New Arrivals'))
+        latest_note = QLabel(TXT(
+            '来自塞壬唱片的最新收录 · 日期取自原始资源路径，不进行发行日期回推',
+            'Recently listed tracks · raw cover asset date, without release-date adjustment'))
+        latest_note.setWordWrap(True)
+        latest_note.setStyleSheet('color:#98a7ba; font-size:12px; background:transparent; border:0;')
+        latest_layout.addWidget(latest_note)
+        self.home_latest_status = QLabel(TXT('正在读取最新曲目…', 'Loading recent tracks…'))
+        self.home_latest_status.setStyleSheet('color:#98a7ba; font-size:12px; background:transparent; border:0;')
+        latest_layout.addWidget(self.home_latest_status)
+        self.home_latest_scroll = QScrollArea()
+        self.home_latest_scroll.setWidgetResizable(True)
+        self.home_latest_scroll.setFrameShape(QFrame.NoFrame)
+        self.home_latest_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.home_latest_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.home_latest_scroll.setMinimumHeight(224)
+        self.home_latest_scroll.setStyleSheet('QScrollArea { background:transparent; border:0; }')
+        self.home_latest_host = QWidget()
+        self.home_latest_row = QHBoxLayout(self.home_latest_host)
+        self.home_latest_row.setContentsMargins(0, 2, 0, 8)
+        self.home_latest_row.setSpacing(12)
+        self.home_latest_scroll.setWidget(self.home_latest_host)
+        latest_layout.addWidget(self.home_latest_scroll)
+        layout.addWidget(latest)
+        QTimer.singleShot(0, self._refresh_latest_songs)
+
+        # discovery_entry, discovery_entry_layout, self.home_discovery_entry_title = self._home_panel(
+        # TXT('音乐发现', 'Music Discovery'))
+        # intro = QLabel(TXT('通过本地歌曲资料库，按干员、出身地、作者、发行年份、音乐风格、语言与音乐类型组合检索。',
+        # 'Explore local song metadata by operator, origin, creator, release year, genre, language and music type.'))
+        # intro.setWordWrap(True)
+        # discovery_entry_layout.addWidget(intro)
+        # entry = FloatingButton(TXT('打开高级音乐检索  ↗', 'Open Advanced Music Search  ↗'))
+        # entry.clicked.connect(lambda: self.main_stack.setCurrentIndex(3))
+        # discovery_entry_layout.addWidget(entry, 0, Qt.AlignLeft)
+        # layout.addWidget(discovery_entry)
+        # 
 
         banner = HomeLibraryBanner()
         banner.setObjectName('homeBanner')
@@ -2398,10 +3154,338 @@ class MusicPage(QWidget):
         page.setWidget(host)
         return page
 
+    # ARCHIVED ADVANCED SEARCH: retained for potential future restoration.
+    # This function is deliberately not called in _build_ui().
+# [Archived V11 advanced search]     def _build_discovery_view(self):
+#         page = QScrollArea()
+#         page.setWidgetResizable(True)
+#         page.setFrameShape(QFrame.NoFrame)
+#         host = QWidget()
+#         layout = QVBoxLayout(host)
+#         layout.setContentsMargins(32, 24, 32, 30)
+#         layout.setSpacing(17)
+#         header = QHBoxLayout()
+#         title = self._localized_label('音乐发现 · 高级检索', 'Music Discovery · Advanced Search')
+#         title.setStyleSheet('font-size:27px; font-weight:700;')
+#         header.addWidget(title)
+#         header.addStretch(1)
+#         back = FloatingButton(TXT('返回主页', 'Back to Home'))
+#         back.clicked.connect(lambda: self.main_stack.setCurrentIndex(2))
+#         header.addWidget(back)
+#         layout.addLayout(header)
+#         discovery, discovery_layout, self.home_discovery_heading = self._home_panel(
+#             TXT('音乐检索与筛选', 'Music Discovery & Filters'))
+#         discovery.setMinimumHeight(540)
+#         query_row = QHBoxLayout()
+#         self.home_discovery_search = QLineEdit()
+#         self.home_discovery_search.setPlaceholderText(TXT('搜索曲名、干员中英文名、专辑或活动名…', 'Search tracks, operators (CN/EN), albums or events…'))
+#         self.home_discovery_search.textChanged.connect(self._home_discovery_changed)
+#         self.home_discovery_search.setMinimumHeight(40)
+#         query_row.addWidget(self.home_discovery_search, 1)
+#         self.home_discovery_reset = FloatingButton(TXT('清空筛选', 'Clear Filters'))
+#         self.home_discovery_reset.clicked.connect(self._clear_home_discovery_filters)
+#         query_row.addWidget(self.home_discovery_reset)
+#         discovery_layout.addLayout(query_row)
+# 
+#         self.home_discovery_summary = QLabel(TXT('正在准备音乐筛选索引…', 'Preparing discovery filters…'))
+#         self.home_discovery_summary.setWordWrap(True)
+#         self.home_discovery_summary.setStyleSheet('color:#8c97a8; font-size:12px; background:transparent; border:0;')
+#         discovery_layout.addWidget(self.home_discovery_summary)
+# 
+#         self.discovery_group_box = QWidget()
+#         self.discovery_group_layout = QVBoxLayout(self.discovery_group_box)
+#         self.discovery_group_layout.setContentsMargins(0, 0, 0, 0)
+#         self.discovery_group_layout.setSpacing(12)
+#         discovery_layout.addWidget(self.discovery_group_box)
+# 
+#         self.home_results_heading = QLabel(TXT('搜索结果', 'Search Results'))
+#         self.home_results_heading.setStyleSheet('font-size:18px; font-weight:700; background:transparent; border:0; margin-top:6px;')
+#         discovery_layout.addWidget(self.home_results_heading)
+#         self.home_results_meta = QLabel('')
+#         self.home_results_meta.setStyleSheet('color:#909cad; font-size:12px; background:transparent; border:0;')
+#         discovery_layout.addWidget(self.home_results_meta)
+#         self.home_results_host = QWidget()
+#         self.home_results_grid = QGridLayout(self.home_results_host)
+#         self.home_results_grid.setContentsMargins(0, 0, 0, 0)
+#         self.home_results_grid.setHorizontalSpacing(14)
+#         self.home_results_grid.setVerticalSpacing(14)
+#         discovery_layout.addWidget(self.home_results_host)
+#         layout.addWidget(discovery)
+# 
+#         page.setWidget(host)
+#         QTimer.singleShot(0, self._rebuild_discovery_facets)
+#         QTimer.singleShot(0, self._refresh_home_discovery_results)
+#         return page
 
+    def _split_multi_values(self, value):
+        if isinstance(value, list):
+            parts = []
+            for item in value:
+                parts.extend(self._split_multi_values(item))
+            return parts
+        cleaned = []
+        for part in re.split(r'[、，,;/；\n]+', str(value or '')):
+            piece = part.strip()
+            if piece and piece not in ('-', '—', 'Unknown', '未知'):
+                cleaned.append(piece)
+        return cleaned
 
+    def _discovery_norm(self, value):
+        return re.sub(r'[^\w]+', '', str(value or ''), flags=re.UNICODE).casefold()
 
+    def _infer_language_label(self, track, rec, credits):
+        # A song title's writing system does not establish the language sung.
+        # Only explicit metadata should be used for this facet.
+        stated = str(credits.get('language') or rec.get('language') or '').strip()
+        return stated or TXT('未知', 'Unknown')
 
+    def _infer_style_label(self, track, rec, credits):
+        # EP/OST/OP/ED describes a release's function, not musical genre.
+        stated = str(credits.get('genre') or credits.get('style') or rec.get('genre') or '').strip()
+        return stated or TXT('未分类', 'Unclassified')
+
+# [Archived V11 advanced search]     def _track_discovery_record(self, track):
+#         """Offline-first: classification only uses stored, source-backed values."""
+#         cid = str(track.get('cid') or '')
+#         stored = self.metadata_db.get(cid) if cid.isdigit() else {}
+#         lookup = self._discovery_norm(track.get('title'))
+#         rec = self.music_search_index.get(lookup, {}) if track.get('online') else {}
+#         if not isinstance(rec, dict):
+#             rec = {}
+#         credits = self.prts_cache.get(cid, {}) if track.get('online') else {}
+#         if not isinstance(credits, dict):
+#             credits = {}
+#         # Database writes occur only during catalogue import, explicit metadata
+#         # refresh or manual edits; filtering itself stays strictly read-only.
+#         operator_names = self._split_multi_values(rec.get('character') or credits.get('character') or '')
+#         # Origin represents the associated operator's place of origin, never
+#         # the creator's nationality or the song's recording location.
+#         origins = self._split_multi_values(stored.get('origin'))
+#         record = {
+#             'cid': cid,
+#             'operator_names': operator_names,
+#             'origin': origins,
+#             'author': self._split_multi_values(stored.get('author')),
+#             'year': stored.get('year') or '未知',
+#             'style': stored.get('style') or '未分类',
+#             'language': stored.get('language') or '未知',
+#             'kind': (stored.get('kind') or '未分类').upper(),
+#         }
+#         return record
+
+    def _update_track_discovery_cache(self, track):
+        pass
+        # Retired advanced-search result refresh.
+        # if hasattr(self, 'home_results_host'):
+        #     self._rebuild_discovery_facets()
+        #     self._refresh_home_discovery_results()
+
+# [Archived V11 advanced search]     def _rebuild_discovery_facets(self):
+#         if not hasattr(self, 'discovery_group_layout'):
+#             return
+#         for i in reversed(range(self.discovery_group_layout.count())):
+#             item = self.discovery_group_layout.takeAt(i)
+#             widget = item.widget()
+#             if widget is not None:
+#                 widget.deleteLater()
+#         self.discovery_buttons = {key: {} for key in ('origin', 'author', 'year', 'style', 'language', 'kind')}
+#         catalogue = {
+#             'origin': ['龙门','雷姆必拓','阿戈尔','谢拉格','萨米','萨尔贡','莱塔尼亚','罗德岛','维多利亚','米诺斯','瓦伊凡','玻利瓦尔','炎','汐斯塔','拉特兰','哥伦比亚','叙拉古','卡西米尔','卡兹戴尔','伊比利亚','乌萨斯','东','杜林','未公开/不公开','未知','其他'],
+#             'author': [],
+#             'language': ['中文','英语','日语','韩语','德语','法语','意大利语','西班牙语','俄语','拉丁语','其他','多语言','纯音乐','未知'],
+#             'style': ['流行','摇滚','后朋克','金属','电子','EDM','合成器流行','爵士','嘻哈','说唱','古典','管弦','民谣','乡村','放克','灵魂乐','R&B','环境音乐','实验音乐','原声配乐','其他','未分类'],
+#             'kind': ['EP','OP','ED','OST','BGM','THEME','OTHER'],
+#         }
+#         fixed_kinds = ['EP', 'OP', 'ED', 'OST', 'BGM', 'THEME', 'OTHER']
+#         facet_values = {key: set() for key in self.discovery_buttons}
+#         for track in self.online_tracks:
+#             rec = self._track_discovery_record(track)
+#             for value in rec['origin']:
+#                 facet_values['origin'].add(value)
+#             for value in rec['author']:
+#                 facet_values['author'].add(value)
+#             facet_values['year'].add(rec['year'])
+#             facet_values['style'].add(rec['style'])
+#             facet_values['language'].add(rec['language'])
+#             facet_values['kind'].add(rec['kind'])
+#         facet_values['kind'] = list(dict.fromkeys(catalogue['kind'] + sorted(facet_values['kind'])))
+#         years = sorted([v for v in facet_values['year'] if re.fullmatch(r'20\d{2}', str(v))], reverse=True)
+#         extras = sorted(v for v in facet_values['year'] if v not in years)
+#         facet_values['year'] = years + extras
+#         for key in ('origin', 'author', 'style', 'language'):
+#             facet_values[key] = list(dict.fromkeys(catalogue[key] + sorted(facet_values[key])))
+# 
+#         label_map = {
+#             'origin': TXT('出身地', 'Origin'),
+#             'author': TXT('作者/作曲', 'Composer / Author'),
+#             'year': TXT('发行年份', 'Release Year'),
+#             'style': TXT('音乐风格', 'Music Style'),
+#             'language': TXT('语言', 'Language'),
+#             'kind': TXT('音乐类型', 'Music Type'),
+#         }
+#         for key, values in facet_values.items():
+#             section = QWidget()
+#             sec_layout = QVBoxLayout(section)
+#             sec_layout.setContentsMargins(0, 0, 0, 0)
+#             sec_layout.setSpacing(6)
+#             top = QHBoxLayout()
+#             title = QLabel(label_map[key])
+#             title.setStyleSheet('font-size:13px; font-weight:700; background:transparent; border:0;')
+#             top.addWidget(title)
+#             top.addStretch(1)
+#             select_all = FloatingButton(TXT('全选', 'Select All'))
+#             select_all.setFixedHeight(28)
+#             select_all.clicked.connect(lambda _=False, category=key, vals=list(values): self._set_home_discovery_group(category, vals))
+#             top.addWidget(select_all)
+#             clear = FloatingButton(TXT('清除', 'Clear'))
+#             clear.setFixedHeight(28)
+#             clear.clicked.connect(lambda _=False, category=key: self._clear_home_discovery_group(category))
+#             top.addWidget(clear)
+#             sec_layout.addLayout(top)
+#             grid_widget = QWidget()
+#             grid = QGridLayout(grid_widget)
+#             grid.setContentsMargins(0, 0, 0, 0)
+#             grid.setHorizontalSpacing(8)
+#             grid.setVerticalSpacing(8)
+#             columns = 5 if key == 'kind' else 6
+#             for idx, value in enumerate(values):
+#                 btn = FilterChipButton(str(value))
+#                 btn.setChecked(value in self.discovery_selected.get(key, set()))
+#                 btn.toggled.connect(lambda checked, category=key, current=value: self._toggle_home_discovery_filter(category, current, checked))
+#                 self.discovery_buttons[key][value] = btn
+#                 grid.addWidget(btn, idx // columns, idx % columns)
+#             sec_layout.addWidget(grid_widget)
+#             self.discovery_group_layout.addWidget(section)
+#         self.home_discovery_summary.setText(TXT(f'支持干员中英文名搜索，并可按出身地 / 作者 / 发行年份 / 风格 / 语言 / 类型组合筛选。当前在线曲库：{len(self.online_tracks)} 首。',
+#                                                 f'Search by operator CN/EN names and combine origin / composer / release year / style / language / type filters. Current online library: {len(self.online_tracks)} tracks.'))
+
+# [Archived V11 advanced search]     def _toggle_home_discovery_filter(self, category, value, checked):
+#         bucket = self.discovery_selected.setdefault(category, set())
+#         if checked:
+#             bucket.add(value)
+#         else:
+#             bucket.discard(value)
+#         self._home_discovery_changed()
+
+# [Archived V11 advanced search]     def _set_home_discovery_group(self, category, values):
+#         self.discovery_selected[category] = set(values)
+#         for value, button in self.discovery_buttons.get(category, {}).items():
+#             button.blockSignals(True)
+#             button.setChecked(value in self.discovery_selected[category])
+#             button.blockSignals(False)
+#         self._home_discovery_changed()
+
+# [Archived V11 advanced search]     def _clear_home_discovery_group(self, category):
+#         self.discovery_selected[category] = set()
+#         for button in self.discovery_buttons.get(category, {}).values():
+#             button.blockSignals(True)
+#             button.setChecked(False)
+#             button.blockSignals(False)
+#         self._home_discovery_changed()
+
+# [Archived V11 advanced search]     def _clear_home_discovery_filters(self):
+#         if hasattr(self, 'home_discovery_search'):
+#             self.home_discovery_search.clear()
+#         for category in list(self.discovery_selected):
+#             self.discovery_selected[category].clear()
+#             for button in self.discovery_buttons.get(category, {}).values():
+#                 button.blockSignals(True)
+#                 button.setChecked(False)
+#                 button.blockSignals(False)
+#         self._home_discovery_changed()
+
+# [Archived V11 advanced search]     def _home_discovery_changed(self):
+#         self._discovery_visible_limit = 24
+#         if hasattr(self, '_home_discovery_timer'):
+#             self._home_discovery_timer.start()
+
+# [Archived V11 advanced search]     def _show_more_discovery_results(self):
+#         self._discovery_visible_limit += 24
+#         self._refresh_home_discovery_results()
+
+# [Archived V11 advanced search]     def _matches_home_discovery(self, track, query):
+#         rec = self._track_discovery_record(track)
+#         norm = self._discovery_norm
+#         if query:
+#             q = query.casefold()
+#             score = self._search_score(track, q)
+#             fields = [track.get('title', ''), track.get('artist', ''), track.get('album', '')] + rec['operator_names'] + rec['author']
+#             if score < 0 and not any(norm(q) and norm(q) in norm(value) for value in fields):
+#                 return False, -1, rec
+#         else:
+#             score = 0
+#         mapping = {'origin': rec['origin'], 'author': rec['author'],
+#                    'year': [rec['year']], 'style': [rec['style']], 'language': [rec['language']], 'kind': [rec['kind']]}
+#         for category, selected in self.discovery_selected.items():
+#             if not selected:
+#                 continue
+#             values = set(mapping.get(category, []))
+#             if not values.intersection(selected):
+#                 return False, -1, rec
+#         if query:
+#             score = max(score, 0)
+#             for name in rec['operator_names']:
+#                 if norm(name) == norm(query):
+#                     score += 120
+#                 elif norm(query) and norm(query) in norm(name):
+#                     score += 55
+#         score += len(rec['origin'])
+#         return True, score, rec
+
+# [Archived V11 advanced search]     def _refresh_home_discovery_results(self):
+#         if not hasattr(self, 'home_results_grid'):
+#             return
+#         while self.home_results_grid.count():
+#             item = self.home_results_grid.takeAt(0)
+#             widget = item.widget()
+#             if widget is not None:
+#                 widget.deleteLater()
+#         query = self.home_discovery_search.text().strip() if hasattr(self, 'home_discovery_search') else ''
+#         matches = []
+#         for index, track in enumerate(self.online_tracks):
+#             ok, score, rec = self._matches_home_discovery(track, query)
+#             if ok:
+#                 matches.append((score, index, track, rec))
+#         matches.sort(key=lambda item: (-item[0], item[1]))
+#         self.discovery_results = [item[1] for item in matches]
+#         if not matches:
+#             empty = QLabel(TXT('没有找到符合条件的音乐。', 'No music matched these filters.'))
+#             empty.setAlignment(Qt.AlignCenter)
+#             empty.setStyleSheet('color:#718196; padding:30px 0; background:transparent; border:0;')
+#             self.home_results_grid.addWidget(empty, 0, 0)
+#             self.home_results_meta.setText(TXT('0 首结果', '0 results'))
+#             return
+#         self.home_results_meta.setText(TXT(f'共 {len(matches)} 首结果 · 点击封面可进入歌曲详情',
+#                                            f'{len(matches)} results · click a cover to open the track'))
+#         cols = 4
+#         limit = getattr(self, '_discovery_visible_limit', 24)
+#         for pos, (score, index, track, rec) in enumerate(matches[:limit]):
+#             self._ensure_cover(track)
+#             card = SearchResultCard(index, track, self._pixmap_for_track(track, 160))
+#             labels = []
+#             if rec['kind']:
+#                 labels.append(rec['kind'])
+#             if rec['year'] and rec['year'] != TXT('未知', 'Unknown'):
+#                 labels.append(str(rec['year']))
+#             if rec['language']:
+#                 labels.append(rec['language'])
+#             if rec['operator_names']:
+#                 labels.append(' / '.join(rec['operator_names'][:2]))
+#             card.tag_label.setText('  ·  '.join(labels[:4]))
+#             card.clickedIndex.connect(self._open_home_result_track)
+#             self.home_results_grid.addWidget(card, pos // cols, pos % cols)
+#         if len(matches) > limit:
+#             show_more = FloatingButton(TXT(
+#                 f'显示更多 · 剩余 {len(matches) - limit} 首',
+#                 f'Show more · {len(matches) - limit} remaining'))
+#             show_more.clicked.connect(self._show_more_discovery_results)
+#             self.home_results_grid.addWidget(show_more, (min(len(matches), limit) + cols - 1) // cols, 0, 1, cols)
+
+# [Archived V11 advanced search]     def _open_home_result_track(self, index):
+#         if self.source_kind != 'online':
+#             self.source_combo.setCurrentIndex(0)
+#         self.main_stack.setCurrentIndex(0)
+#         self.select_track(index, autoplay=False)
 
     def _show_guide(self):
         if getattr(self, 'guide_window', None) is not None and self.guide_window.isVisible():
@@ -2425,8 +3509,8 @@ class MusicPage(QWidget):
                 '点击“前往明日方舟音乐库”进入播放器。今日舟乐每天推荐一首曲目。',
                 'Enter the Monster Siren library from Home. Today’s Pick recommends one track per day.')),
             (TXT('搜索与分类', 'Search and Categories'), TXT(
-                '在播放器搜索框输入曲名、专辑或艺术家；还可输入干员名称查找对应 EP，输入活动名称查找关联 OST。首次联网时会在后台更新 PRTS 索引，之后可使用本地缓存。点击专辑展开曲目；用五角星收藏，用文件夹管理分类。',
-                'Search by title, album or artist. Enter an operator name for related EPs, or an event name for related OSTs. The PRTS search index updates in the background and remains cached. Expand albums with a click; use stars and folders for favorites and categories.')),
+                '通过主页顶部的“音乐发现”打开高级检索，可使用本地数据库按出身地、作者、发行年份、音乐风格、演唱语言和 EP/OP/ED/OST 等类型组合筛选。播放器左侧仍支持曲名、专辑、干员中英文名与活动搜索。歌曲资料可在“音乐设置 → 歌曲信息编辑”中修改；PRTS 索引仅在设置中手动请求刷新。点击专辑展开曲目；五角星用于收藏，文件夹用于管理歌单。',
+                'Search by title, album or artist. Enter an operator name in Chinese or English for related music, or search by event and EP/OP/ED/OST type. The PRTS search index updates in the background and remains cached. Expand albums with a click; use stars and folders for favorites and categories.')),
             (TXT('播放与保存', 'Playback and Saving'), TXT(
                 '在线曲目首次播放会下载到临时缓存；“保存到本地”会将歌曲整理至 local/music。关闭时清理临时歌曲缓存，也可在设置中手动清理。',
                 'Online songs download to a temporary cache on first play. Save Locally places music in local/music. Temporary audio is cleared on exit or with the settings button.')),
@@ -2451,6 +3535,123 @@ class MusicPage(QWidget):
         outer.addWidget(close, 0, Qt.AlignRight)
         self.guide_window = guide
         guide.show()
+
+    @staticmethod
+    def _raw_listing_asset_date(track):
+        """Read only the YYYYMMDD token in the original cover URL (no -1d)."""
+        for url in (track.get('cover_url'), track.get('album_cover_url')):
+            match = re.search(r'/siren/pic/(20\d{6})/', str(url or ''))
+            if not match:
+                continue
+            try:
+                return datetime.strptime(match.group(1), '%Y%m%d').date()
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def _latest_age_text(raw_date, today=None):
+        """A label for an observable resource date, not an invented release date."""
+        today = today or date.today()
+        days = (today - raw_date).days
+        if days < 0:
+            return TXT(f'资源日期在 {abs(days)} 天后 · {raw_date:%Y-%m-%d}',
+                       f'Asset date in {abs(days)} days · {raw_date:%Y-%m-%d}')
+        if days == 0:
+            return TXT('<1天前上架 · 资源日期', 'Listed <1 day ago · asset date')
+        return TXT(f'约 {days} 天前上架 · 资源日期', f'Listed about {days} days ago · asset date')
+
+    def _open_latest_track(self, cid):
+        if self.source_kind != 'online':
+            self.source_combo.setCurrentIndex(0)
+        index = next((i for i, track in enumerate(self.online_tracks)
+                      if str(track.get('cid')) == str(cid)), -1)
+        if index < 0:
+            return
+        self.main_stack.setCurrentIndex(0)
+        # Open the detail page without starting a download until the user plays.
+        self._open_and_promote_track(index, autoplay=False)
+
+    def _refresh_latest_songs(self):
+        if not hasattr(self, 'home_latest_row'):
+            return
+        # Raw resource upload dates are separate from estimated publication dates.
+        dated = []
+        today = date.today()
+        for track in self.online_tracks:
+            if not track.get('cid') or not track.get('title'):
+                continue
+            raw = self._raw_listing_asset_date(track)
+            if raw is not None:
+                dated.append((raw, int(track['cid']) if str(track['cid']).isdigit() else 0, track))
+        dated.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        # Files may carry a future-dated resource folder. Show only releases whose
+        # resource date has arrived; do not claim a future resource is already live.
+        eligible = [x for x in dated if x[0] <= today]
+        displayed = eligible[:6] if eligible else dated[:6]
+        identifiers = tuple(str(track['cid']) for _, _, track in displayed)
+        if identifiers != getattr(self, '_home_latest_ids', ()):
+            self._home_latest_ids = identifiers
+            while self.home_latest_row.count():
+                item = self.home_latest_row.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            self._home_latest_cover_labels = {}
+            self._home_latest_age_labels = {}
+            for raw_date, _, track in displayed:
+                card = ClickableHomePanel()
+                card.setCursor(Qt.PointingHandCursor)
+                card.setFixedWidth(188)
+                card.setMinimumHeight(201)
+                card.setStyleSheet('QFrame { background:%s; border:1px solid %s; border-radius:18px; } QFrame:hover { border-color:%s; }' %
+                                   (('#edf2f8', '#bac7d8', '#7f98b9') if ACTIVE_THEME == 'day' else
+                                    ('#161c26', '#354153', '#809ac4')))
+                card.clicked.connect(lambda cid=str(track['cid']): self._open_latest_track(cid))
+                col = QVBoxLayout(card)
+                col.setContentsMargins(12, 11, 12, 10)
+                col.setSpacing(6)
+                cover = QLabel()
+                cover.setFixedSize(100, 100)
+                cover.setAlignment(Qt.AlignCenter)
+                cover.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                cover.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
+                col.addWidget(cover, 0, Qt.AlignHCenter)
+                name = QLabel(str(track.get('title') or '—'))
+                name.setWordWrap(True)
+                name.setMaximumHeight(41)
+                name.setStyleSheet('color:%s; font-size:12px; font-weight:700; border:0; background:transparent;' %
+                                   ('#223247' if ACTIVE_THEME == 'day' else '#e7eef9'))
+                name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                col.addWidget(name)
+                age = QLabel(self._latest_age_text(raw_date, today))
+                age.setWordWrap(True)
+                age.setStyleSheet('color:%s; font-size:10px; border:0; background:transparent;' %
+                                  ('#536981' if ACTIVE_THEME == 'day' else '#a8b7ca'))
+                age.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                col.addWidget(age)
+                col.addStretch(1)
+                self.home_latest_row.addWidget(card, 0, Qt.AlignTop)
+                self._home_latest_cover_labels[str(track['cid'])] = cover
+                self._home_latest_age_labels[str(track['cid'])] = age
+                self._ensure_cover(track)
+            self.home_latest_row.addStretch(1)
+        else:
+            for raw_date, _, track in displayed:
+                age_label = self._home_latest_age_labels.get(str(track['cid']))
+                if age_label is not None:
+                    age_label.setText(self._latest_age_text(raw_date, today))
+                label = self._home_latest_cover_labels.get(str(track['cid']))
+                if label is not None and track.get('cover_bytes'):
+                    label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
+        if displayed:
+            self.home_latest_status.setText(TXT(
+                f'最近 {len(displayed)} 首 · 按原始资源日期排序（非官方发行日）',
+                f'Latest {len(displayed)} tracks · raw asset date (not official release date)'))
+        else:
+            self.home_latest_status.setText(TXT(
+                '暂无可识别资源日期的歌曲；等待在线目录同步。',
+                'No dated cover resources yet; awaiting catalogue sync.'))
 
     def _refresh_daily_song(self):
         if not hasattr(self, 'home_daily_title'):
@@ -2507,13 +3708,14 @@ class MusicPage(QWidget):
         if self.source_kind != 'online':
             self.source_combo.setCurrentIndex(0)
         self.main_stack.setCurrentIndex(0)
-        self.select_track(index, autoplay=True)
+        self._open_and_promote_track(index, autoplay=True)
 
     def _daily_midnight_check(self):
         current_day = date.today().isoformat()
         if getattr(self, '_daily_date', None) != current_day:
             self._daily_date = current_day
             self._refresh_daily_song()
+            self._refresh_latest_songs()
 
     def _build_player_view(self):
         page = QWidget()
@@ -2523,8 +3725,8 @@ class MusicPage(QWidget):
 
         # Left playlist
         left = QFrame()
-        left.setMinimumWidth(300)
-        left.setMaximumWidth(380)
+        left.setMinimumWidth(360)
+        left.setMaximumWidth(440)
         left.setObjectName("playlistPanel")
         left.setStyleSheet("QFrame#playlistPanel { background:#0c0c0c; border:1px solid #181818; border-radius:22px; }")
         ll = QVBoxLayout(left)
@@ -2600,11 +3802,30 @@ class MusicPage(QWidget):
         self.source_combo.addItem(TXT("塞壬唱片 · 在线", "Monster Siren · Online"), "online")
         self.source_combo.addItem(TXT("本地音乐", "Local Music"), "local")
         self.source_combo.currentIndexChanged.connect(self._switch_source)
+        self.source_combo.setMaximumWidth(155)
         online_row.addWidget(self.source_combo)
+        self.date_filter_button = FloatingButton(TXT('筛选', 'Filter'))
+        self.date_filter_button.setObjectName('chipButton')
+        self.date_filter_button.setToolTip(TXT('按发行月份筛选歌曲', 'Filter songs by release month'))
+        self.date_filter_button.clicked.connect(self._open_date_filter)
+        online_row.addWidget(self.date_filter_button)
         self.search_box = QLineEdit()
-        self.search_box.setPlaceholderText(TXT("搜索歌曲、干员 EP 或活动 OST…", "Search tracks, operator EPs or event OSTs…"))
-        self.search_box.textChanged.connect(self._search_changed)
+        self.search_box.setPlaceholderText(TXT("搜索曲名、干员中英文名、EP / OP / ED / OST…", "Search tracks, operators (CN/EN), EP / OP / ED / OST…"))
+        self.search_box.setMinimumWidth(95)
+        self.search_box.returnPressed.connect(self._submit_search)
         online_row.addWidget(self.search_box, 1)
+        self.search_submit_btn = SearchSubmitButton()
+        self.search_submit_btn.setObjectName('chipButton')
+        self.search_submit_btn.setFixedSize(36, 34)
+        self.search_submit_btn.setToolTip(TXT('执行搜索（Enter）', 'Search (Enter)'))
+        self.search_submit_btn.setCursor(Qt.PointingHandCursor)
+        self.search_submit_btn.setStyleSheet('''
+            QPushButton { font-size:24px; font-weight:500; padding:0; }
+            QPushButton:hover { border-color:#9eaec5; }
+            QPushButton:pressed { padding-top:2px; }
+        ''')
+        self.search_submit_btn.clicked.connect(self._submit_search)
+        online_row.addWidget(self.search_submit_btn)
         ll.addLayout(online_row)
 
         self.scan_status = QLabel("")
@@ -2854,12 +4075,18 @@ class MusicPage(QWidget):
         self.customize_nav.setCheckable(True)
         self.customize_nav.clicked.connect(lambda: self._select_settings_page(1))
         rlay.addWidget(self.customize_nav)
+        self.metadata_nav = FloatingButton(TXT("歌曲信息编辑", "Track Metadata"))
+        self.metadata_nav.setObjectName("chipButton")
+        self.metadata_nav.setCheckable(True)
+        self.metadata_nav.clicked.connect(lambda: self._select_settings_page(2))
+        rlay.addWidget(self.metadata_nav)
         rlay.addStretch(1)
         outer.addWidget(rail)
 
         self.settings_content_stack = QStackedWidget()
         self.settings_content_stack.addWidget(self._build_system_settings_view())
         self.settings_content_stack.addWidget(self._build_lyric_settings_view())
+        self.settings_content_stack.addWidget(self._build_metadata_settings_view())
         outer.addWidget(self.settings_content_stack, 1)
         return page
 
@@ -2907,6 +4134,11 @@ class MusicPage(QWidget):
         self.compress_check.setChecked(bool(self.settings_store.value("encode_mp3", True)))
         self.compress_check.toggled.connect(lambda checked: self.settings_store.setValue("encode_mp3", checked))
         grid.addWidget(self.compress_check, 8, 0, 1, 2)
+        self.prts_auto_check = VisibleCheckBox(TXT('允许播放时在线抓取 PRTS 资料（可能失败）',
+                                                 'Fetch PRTS metadata while playing (may fail)'))
+        self.prts_auto_check.setChecked(bool(self.settings_store.value('auto_prts_credits', False)))
+        self.prts_auto_check.toggled.connect(lambda checked: self.settings_store.setValue('auto_prts_credits', checked))
+        grid.addWidget(self.prts_auto_check, 13, 0, 1, 2)
 
         grid.addWidget(self._localized_label("MP3 比特率", "MP3 Bitrate"), 9, 0)
         self.bitrate_combo = VisibleComboBox()
@@ -2943,6 +4175,113 @@ class MusicPage(QWidget):
         grid.setRowStretch(13, 1)
         system.setWidget(host)
         return system
+
+    def _build_metadata_settings_view(self):
+        page = QScrollArea()
+        page.setWidgetResizable(True)
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(26, 22, 26, 24)
+        layout.setSpacing(10)
+        heading = QLabel(TXT('歌曲资料 · 本地编辑', 'Track Metadata · Offline Editor'))
+        heading.setStyleSheet('font-size:20px; font-weight:700;')
+        layout.addWidget(heading)
+        help_text = QLabel(TXT('选择曲目后编辑。浅色提示是来源资料；输入内容会作为人工覆盖值保存。清空某一栏并保存，会恢复该栏原有来源资料。出身地指关联干员的出身地。',
+                               'Select a track. Placeholders show sourced values; your entries are saved as manual overrides. Clear a field and save to restore the source value. Origin means the linked operator’s origin.'))
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        self.metadata_picker_search = QLineEdit()
+        self.metadata_picker_search.setPlaceholderText(TXT('按曲名或 CID 筛选…', 'Find title or CID…'))
+        self.metadata_picker_search.textChanged.connect(self._update_metadata_picker)
+        layout.addWidget(self.metadata_picker_search)
+        self.metadata_picker = VisibleComboBox()
+        self.metadata_picker.setMinimumHeight(36)
+        self.metadata_picker.currentIndexChanged.connect(self._metadata_pick_changed)
+        layout.addWidget(self.metadata_picker)
+        self.metadata_edit_fields = {}
+        labels = [('origin','出身地','Origin'), ('author','作者/作曲','Author / Composer'),
+                  ('year','发行年份（YYYY）','Release Year (YYYY)'), ('style','音乐风格','Genre'),
+                  ('language','演唱语言（纯音乐则写“纯音乐”）','Vocal Language'),
+                  ('kind','音乐类型（EP/OP/ED/OST/BGM/THEME/OTHER）','Music Type')]
+        for key, zh, en in labels:
+            label = QLabel(TXT(zh, en))
+            layout.addWidget(label)
+            edit = QLineEdit()
+            edit.setMinimumHeight(34)
+            layout.addWidget(edit)
+            self.metadata_edit_fields[key] = edit
+        actions = QHBoxLayout()
+        save = FloatingButton(TXT('保存当前歌曲信息','Save Track Metadata'))
+        save.clicked.connect(self._save_metadata_editor)
+        actions.addWidget(save)
+        export = FloatingButton(TXT('导出完整 CSV 表格','Export Full CSV'))
+        export.clicked.connect(self._export_metadata_csv)
+        actions.addWidget(export)
+        refresh = FloatingButton(TXT('尝试更新 PRTS 索引','Refresh PRTS Index'))
+        refresh.clicked.connect(self._refresh_music_search_index)
+        actions.addWidget(refresh)
+        layout.addLayout(actions)
+        self.metadata_editor_status = QLabel('')
+        layout.addWidget(self.metadata_editor_status)
+        layout.addStretch(1)
+        page.setWidget(host)
+        QTimer.singleShot(0, self._update_metadata_picker)
+        return page
+
+    def _update_metadata_picker(self, *_):
+        if not hasattr(self, 'metadata_picker'):
+            return
+        query = self.metadata_picker_search.text().strip().casefold()
+        previous = self.metadata_picker.currentData()
+        self.metadata_picker.blockSignals(True)
+        self.metadata_picker.clear()
+        for track in self.online_tracks:
+            cid = str(track.get('cid') or '')
+            title = str(track.get('title') or '')
+            if not query or query in title.casefold() or query in cid:
+                self.metadata_picker.addItem(title + '  [' + cid + ']', cid)
+        idx = self.metadata_picker.findData(previous)
+        self.metadata_picker.setCurrentIndex(idx if idx >= 0 else (0 if self.metadata_picker.count() else -1))
+        self.metadata_picker.blockSignals(False)
+        self._metadata_pick_changed()
+
+    def _metadata_pick_changed(self, *_):
+        if not hasattr(self, 'metadata_picker'):
+            return
+        cid = self.metadata_picker.currentData()
+        sourced = self.metadata_db.get_source(cid) if cid else {}
+        overrides = self.metadata_db.get_manual(cid) if cid else {}
+        for key, edit in self.metadata_edit_fields.items():
+            edit.setPlaceholderText(str(sourced.get(key) or TXT('待确认', 'Unverified')))
+            edit.setText(str(overrides.get(key) or ''))
+        self.metadata_editor_status.setText(
+            TXT('本地数据库记录：', 'Local database records: ')
+            + str(self.metadata_db.count()) + TXT(' 首 · 人工修改优先', ' tracks · manual edits take priority'))
+
+    def _save_metadata_editor(self):
+        cid = self.metadata_picker.currentData()
+        if not cid:
+            return
+        values = {key: widget.text().strip() for key, widget in self.metadata_edit_fields.items()}
+        try:
+            self.metadata_db.save_manual(cid, values)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, TXT('资料无效','Invalid metadata'), str(exc))
+            return
+        self._search_cache.clear()
+        # self._rebuild_discovery_facets()  # old advanced search disabled
+        # self._refresh_home_discovery_results()
+        self._metadata_pick_changed()
+        self.metadata_editor_status.setText(
+            TXT('已保存人工修订 · CID ', 'Manual metadata saved · CID ') + str(cid))
+
+    def _export_metadata_csv(self):
+        try:
+            destination = self.metadata_db.export_csv(PREFERENCE_DIR / 'music_metadata_export.csv')
+        except OSError as exc:
+            QMessageBox.warning(self, TXT('导出失败','Export failed'), str(exc))
+            return
+        self.metadata_editor_status.setText(TXT('已导出到：','Exported to: ') + str(destination))
 
     def _build_lyric_settings_view(self):
 
@@ -3273,13 +4612,79 @@ class MusicPage(QWidget):
             self._update_lyric_roller(-1)
 
     @staticmethod
-    def _album_key(track):
-        # Album grouping is intentionally based on the Album metadata field, as
-        # requested. Whitespace/case differences are normalized.
-        album = str(track.get("album", "") or "").strip()
-        if not album:
-            return ""
-        return " ".join(album.split()).casefold()
+    def _album_key(track, album_name_ids=None):
+        """Prefer the stable Monster Siren album CID over visible title text.
+
+        Older catalogue caches sometimes lack album_cid. Match those records
+        to a CID only when the normalized album name identifies exactly one
+        official album; otherwise keep a separate, name-based group.
+        """
+        album_cid = str(track.get("album_cid") or "").strip()
+        album = " ".join(str(track.get("album") or "").split()).casefold()
+        if album_cid and album_cid.isdigit():
+            return "cid:" + album_cid
+        if album:
+            possible = (album_name_ids or {}).get(album, ())
+            if len(possible) == 1:
+                return "cid:" + next(iter(possible))
+            return "name:" + album
+        return ""
+
+    def _playlist_album_name_ids(self):
+        """Build a temporary alias map; never merge ambiguous album titles."""
+        names = {}
+        for track in self.tracks:
+            cid = str(track.get('album_cid') or '').strip()
+            title = ' '.join(str(track.get('album') or '').split()).casefold()
+            if title and cid.isdigit():
+                names.setdefault(title, set()).add(cid)
+        return names
+
+    def _promote_existing_playlist_widgets(self, track, group_key):
+        """Move rendered rows instead of rebuilding the entire playlist."""
+        if not hasattr(self, 'playlist_layout'):
+            return False
+        song_key = str(track.get('cid') or track.get('path') or '')
+        entry = (self._playlist_entry_widgets.get('group:' + group_key)
+                 if group_key else None)
+        if not entry:
+            entry = self._playlist_entry_widgets.get('song:' + song_key)
+        if not entry or any(self.playlist_layout.indexOf(widget) < 0 for widget in entry):
+            return False
+        place = 1 if self._submitted_search_query else 0
+        for widget in entry:
+            self.playlist_layout.removeWidget(widget)
+        for offset, widget in enumerate(entry):
+            self.playlist_layout.insertWidget(place + offset, widget)
+        self.playlist_host.layout().activate()
+        self.playlist_scroll.verticalScrollBar().setValue(0)
+        return True
+
+    def _select_playlist_track(self, index):
+        """Open the clicked song, then pin its album or row in the playlist."""
+        if not 0 <= index < len(self.tracks):
+            return
+        track = self.tracks[index]
+        group_key = self._album_key(track, self._playlist_album_name_ids())
+        self._playlist_promoted_group = group_key
+        self._playlist_promoted_track = str(track.get('cid') or track.get('path') or '')
+        self.select_track(index)
+        self.online_limit = max(self.online_limit, 95)
+        if self._promote_existing_playlist_widgets(track, group_key):
+            return
+        self._rebuild_playlist()
+        self.playlist_scroll.verticalScrollBar().setValue(0)
+
+    def _open_and_promote_track(self, index, autoplay=False):
+        """Used by home cards: keep the selected album first in the song list."""
+        if not 0 <= index < len(self.tracks):
+            return
+        track = self.tracks[index]
+        self._playlist_promoted_group = self._album_key(track, self._playlist_album_name_ids())
+        self._playlist_promoted_track = str(track.get('cid') or track.get('path') or '')
+        self.select_track(index, autoplay=autoplay)
+        self._rebuild_playlist()
+        self.playlist_scroll.verticalScrollBar().setValue(0)
 
     @staticmethod
     def _album_track_order(track):
@@ -3318,90 +4723,301 @@ class MusicPage(QWidget):
                 return False
         return True
 
+    @staticmethod
+    def _search_normalize(value):
+        return re.sub(r'[^\w]+', '', str(value or ''), flags=re.UNICODE).casefold()
+
+    @staticmethod
+    def _music_kind(track, credits):
+        """Only use positive evidence; association with an operator != EP."""
+        title = str(track.get('title') or '')
+        album = str(track.get('album') or '')
+        # Metadata v4 corrects the older overly broad inference.
+        kind = str(credits.get('kind') or '').casefold()
+        if int(credits.get('metadata_version') or 0) >= 4 and kind in ('ep', 'op', 'ed', 'ost', 'bgm', 'theme'):
+            return kind
+        if re.search(r'(?:^|[\s\[(【（_-])(?:OP|Opening)(?:$|[\s\])】）_-])|片头曲|主题歌\s*[（(]?OP', title, re.I):
+            return 'op'
+        if re.search(r'(?:^|[\s\[(【（_-])(?:ED|Ending)(?:$|[\s\])】）_-])|片尾曲|主题歌\s*[（(]?ED', title, re.I):
+            return 'ed'
+        if re.search(r'(?:^|[\s\[(【（_-])OST(?:$|[\s\])】）_-])|原声带|Original\s+Soundtrack', album, re.I):
+            return 'ost'
+        if re.search(r'(?:^|[\s\[(【（_-])(?:Operator\s+EP|干员EP)(?:$|[\s\])】）_-])', album, re.I):
+            return 'ep'
+        # Older cached metadata may be incorrect: never trust an old 'ep'.
+        return kind if kind in ('op', 'ed', 'ost', 'bgm', 'theme') else 'other'
+
+    def _search_document(self, track):
+        cid = str(track.get('cid') or '')
+        key = (cid or str(track.get('path') or id(track)))
+        fingerprint = (track.get('title'), track.get('artist'), track.get('album'))
+        cached = self._search_cache.get(key)
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+        norm = self._search_normalize
+        basic = [str(track.get(field, '') or '') for field in ('title', 'artist', 'album')]
+        credits = self.prts_cache.get(cid, {}) if track.get('online') else {}
+        if not isinstance(credits, dict):
+            credits = {}
+        rec = self.music_search_index.get(norm(track.get('title')), {}) if track.get('online') else {}
+        album_rec = self.music_search_index.get(norm(track.get('album')), {}) if track.get('online') else {}
+        if not isinstance(rec, dict): rec = {}
+        if not isinstance(album_rec, dict): album_rec = {}
+        # Prefer exact-title associations from the bilingual PRTS index.
+        # Song names stored as CN/EN lines now both map to the same record.
+        title_aliases = rec.get('title_aliases', [])
+        if isinstance(title_aliases, list):
+            basic[0] += ' ' + ' '.join(str(x) for x in title_aliases)
+        character = rec.get('character') or album_rec.get('character') or credits.get('character') or ''
+        event = rec.get('event') or album_rec.get('event') or credits.get('event') or ''
+        # Curated, title-specific fallback for releases omitted from the PRTS
+        # music table. The character table covers operators, not every NPC.
+        title_key = norm(track.get('title'))
+        album_key = norm(track.get('album'))
+        if title_key in ('sanctuaryinside', 'sanctuaryinsideinstrumental') or album_key == 'sanctuaryinside':
+            character = '蕾缪安、Lemuen' + ('、' + character if character else '')
+        # Wang's official EP is 无名策 (The Nameless Gambit).
+        # Exact release/track matching avoids attaching it to unrelated music.
+        wang_titles = ('无名策', '無名策', '无名策instrumentalversion',
+                       '無名策instrumentalversion', 'thenamelessgambit',
+                       'wumingce')
+        if title_key in wang_titles or album_key in ('无名策', '無名策', 'thenamelessgambit'):
+            character = '望、Wang、二哥' + ('、' + character if character else '')
+            # Include CN traditional/simplified and official English title variants.
+            basic[0] += ' 无名策 無名策 The Nameless Gambit'
+        aliases = self.music_search_index.get('__operator_aliases__', {})
+        if not isinstance(aliases, dict): aliases = {}
+        char_terms = []
+        # Preserve every mentioned operator instead of treating composite names as one.
+        for name in re.split(r'[、，,;/；\n]+', str(character)):
+            name = name.strip()
+            if not name: continue
+            char_terms.append(name)
+            char_terms.extend(aliases.get(norm(name), []))
+            # Common written variant of Lemuen's Chinese name.
+            if norm(name) in ('蕾缪安', '雷缪安', 'lemuen'):
+                char_terms.extend(('蕾缪安', '雷缪安', 'Lemuen'))
+            if norm(name) in ('望', 'wang', '二哥'):
+                char_terms.extend(('望', 'Wang', '二哥'))
+        stored_kind = self.metadata_db.get(cid).get('kind', '') if cid.isdigit() else ''
+        kind = str(stored_kind or self._music_kind(track, credits)).casefold()
+        doc = (basic, char_terms, [event], kind)
+        self._search_cache[key] = (fingerprint, doc)
+        return doc
+
+    def _search_score(self, track, query):
+        basic, characters, events, kind = self._search_document(track)
+        parts = re.findall(r'[^\s]+', query.casefold())
+        norm = self._search_normalize
+        type_names = {'ep': 'ep', '干员ep': 'ep', 'operator ep': 'ep',
+                      'op': 'op', 'opening': 'op', '片头曲': 'op',
+                      'ed': 'ed', 'ending': 'ed', '片尾曲': 'ed',
+                      'ost': 'ost', 'soundtrack': 'ost', '原声带': 'ost',
+                      'bgm': 'bgm', '背景音乐': 'bgm',
+                      'theme': 'theme', '主题曲': 'theme'}
+        type_filter = None
+        remaining = []
+        for part in parts:
+            if part in type_names:
+                type_filter = type_names[part]
+            else:
+                remaining.append(part)
+        if type_filter is not None and kind != type_filter:
+            return -1
+        score = 0
+        for term in remaining:
+            t = norm(term)
+            if not t: continue
+            values = [(basic[0], 100), (basic[1], 55), (basic[2], 65)]
+            values += [(name, 85) for name in characters]
+            values += [(event, 65) for event in events]
+            # One-character CJK operator names must match an entire alias,
+            # rather than a stray character within unrelated metadata.
+            single_cjk = len(t) == 1 and '\u3400' <= t <= '\u9fff'
+            matches = [weight + (60 if norm(value) == t else 0) +
+                       (25 if norm(value).startswith(t) else 0)
+                       for value, weight in values
+                       if (norm(value) == t if single_cjk else t in norm(value))]
+            if not matches:
+                return -1
+            score += max(matches)
+        return score if remaining or type_filter else -1
+
+    def _search_candidates(self, visible, query):
+        """Return ALL defensible matches, ranked. First six get a dedicated UI.
+
+        Ranking is deterministic and does not pretend scores are probabilities.
+        A unique exact title remains a single confirmed result.
+        """
+        normalized = self._search_normalize(query)
+        scored = [(self._search_score(track, query), index, track)
+                  for index, track in visible]
+        positive = [(score, index, track) for score, index, track in scored if score >= 0]
+        positive.sort(key=lambda entry: (-entry[0], entry[1]))
+
+        if normalized and len(query.split()) <= 5:
+            exact = []
+            for score, index, track in positive:
+                titles = [str(track.get('title') or '')]
+                rec = self.music_search_index.get(
+                    self._search_normalize(track.get('title')), {}) if track.get('online') else {}
+                if isinstance(rec, dict) and isinstance(rec.get('title_aliases'), list):
+                    titles.extend(rec['title_aliases'])
+                if any(self._search_normalize(title) == normalized for title in titles):
+                    exact.append((score, index, track))
+            if len(exact) == 1:
+                return [(exact[0][1], exact[0][2])]
+
+        # Fuzzy candidates appear BELOW all direct matches, with no arbitrary
+        # six-song cut-off. One-letter queries are never fuzzy matched.
+        if len(normalized) >= 2:
+            direct_ids = {index for _, index, _ in positive}
+            tokens = query.casefold().split()
+            types = {'ep':'ep', 'op':'op', 'ed':'ed', 'ost':'ost', 'bgm':'bgm',
+                     'theme':'theme'}
+            kind_filters = [types[token] for token in tokens if token in types]
+            query_terms = [token for token in tokens if token not in types]
+            for score, index, track in scored:
+                if index in direct_ids or not query_terms:
+                    continue
+                basic, characters, events, kind = self._search_document(track)
+                if kind_filters and kind != kind_filters[-1]:
+                    continue
+                fields = [*basic, *characters, *events]
+                ratios = []
+                for token in query_terms:
+                    needle = self._search_normalize(token)
+                    if len(needle) < 2:
+                        ratios = []
+                        break
+                    comparisons = []
+                    for field in fields:
+                        value = self._search_normalize(field)
+                        if value:
+                            comparisons.append(SequenceMatcher(None, needle, value).ratio())
+                    if not comparisons:
+                        ratios = []
+                        break
+                    ratios.append(max(comparisons))
+                if ratios and min(ratios) >= 0.72:
+                    positive.append((-100 + int(sum(ratios) * 20), index, track))
+            positive.sort(key=lambda item: (-item[0], item[1]))
+        return [(index, track) for _, index, track in positive]
+
+    def _submit_search(self):
+        """Only Enter/the search icon commits a new query."""
+        new_query = self.search_box.text().strip()
+        if self._submitted_search_query != new_query:
+            self._submitted_search_query = new_query
+            self._playlist_promoted_group = ''
+            self._playlist_promoted_track = ''
+            self.online_limit = 95
+            self._rebuild_playlist()
+        elif new_query:
+            # A repeated Enter deliberately refreshes an unchanged query.
+            self._rebuild_playlist()
+
     def _search_changed(self):
-        self.online_limit = 90
+        # Existing callers (date filter, catalogue refresh) may still call this.
+        # Text typing is not connected to it; don't commit unsubmitted input.
+        self.online_limit = 95
         self._rebuild_playlist()
 
     def _track_matches_query(self, track, query):
-        basic = ' '.join(str(track.get(key, '')) for key in ('title', 'artist', 'album'))
-        if query in basic.casefold():
-            return True
-        if not track.get('online'):
-            return False
-        normalize = lambda text: re.sub(r'[^\w]+', '', str(text), flags=re.UNICODE).casefold()
-        record = self.music_search_index.get(normalize(track.get('title', '')), {})
-        album_record = self.music_search_index.get(normalize(track.get('album', '')), {})
-        credits = self.prts_cache.get(track.get('cid'), {})
-        character = str(record.get('character') or album_record.get('character') or
-                        credits.get('character') or '')
-        event = str(record.get('event') or album_record.get('event') or
-                    credits.get('event') or '')
-        kind = str(credits.get('kind') or track.get('kind') or '').lower()
-        is_ost = kind == 'ost' or bool(re.search(r'(?:OST|原声带|Original Soundtrack)\s*$',
-                                                  track.get('album', ''), re.I))
-        term = normalize(query)
-        if not term:
-            return False
-        if character and not is_ost and kind not in ('op', 'ed') and term in normalize(character):
-            return True
-        if event and (is_ost or not character) and term in normalize(event):
-            return True
-        return False
+        return self._search_score(track, query) >= 0
 
-    def _rebuild_playlist(self):
-        scroll_y = self.playlist_scroll.verticalScrollBar().value() if hasattr(self, "playlist_scroll") else 0
-        if hasattr(self, "playlist_scroll"):
+    def _rebuild_playlist(self, append=False):
+        scroll_y = self.playlist_scroll.verticalScrollBar().value() if hasattr(self, 'playlist_scroll') else 0
+        if hasattr(self, 'playlist_scroll'):
             self.playlist_scroll.verticalScrollBar().blockSignals(True)
-        self._cover_widgets = {}
-        while self.playlist_layout.count() > 1:
-            item = self.playlist_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        if not append:
+            self._cover_widgets = {}
+            self._playlist_entry_widgets = {}
+            self._playlist_rendered_entries = 0
+            while self.playlist_layout.count() > 1:
+                item = self.playlist_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+        else:
+            # Only remove the previous "show more" button. All existing rows,
+            # hover animations and pixmaps remain intact.
+            if getattr(self, '_playlist_more_widget', None) is not None:
+                self.playlist_layout.removeWidget(self._playlist_more_widget)
+                self._playlist_more_widget.deleteLater()
+                self._playlist_more_widget = None
 
         visible = [
             (i, track)
             for i, track in enumerate(self.tracks)
             if self._track_visible_in_active_category(track)
+            and (self._month_number(track.get('date')) is None if self._date_unknown_active else
+                 (not self._date_slider_active or self._month_number(track.get('date')) == self._date_month_index))
         ]
-        query = self.search_box.text().strip().casefold() if hasattr(self, "search_box") else ""
+        query = self._submitted_search_query.casefold()
         if query:
-            visible = [(i, track) for i, track in visible if self._track_matches_query(track, query)]
+            visible = self._search_candidates(visible, query)
         remaining = 0
 
-        # Gather visible tracks by normalized album metadata.
+        # Group by canonical album CID even when a search query is active.
+        # This fixes single-album searches displaying every song as a separate
+        # row, while an old cache with no CID can still join unambiguous names.
+        album_name_ids = self._playlist_album_name_ids()
+        resolved_key = lambda track: self._album_key(track, album_name_ids)
         album_members = {}
         for i, track in visible:
-            key = self._album_key(track)
+            key = resolved_key(track)
             if key:
                 album_members.setdefault(key, []).append((i, track))
 
-        # Only albums with at least two visible tracks become visual groups.
-        grouped_keys = {
-            key
-            for key, members in album_members.items()
-            if len(members) >= 2
-        }
+        grouped_keys = {key for key, members in album_members.items()
+                        if len(members) >= 2}
 
-        # Preserve the natural library order for groups/singles. The first visible
-        # member determines where an album appears in the list.
+        # A direct user selection pins the album (or albumless track) first.
+        # Do not change the underlying library order or the search scores.
+        priority_group = getattr(self, '_playlist_promoted_group', '')
+        priority_track = getattr(self, '_playlist_promoted_track', '')
+        if priority_group and any(resolved_key(t) == priority_group for _, t in visible):
+            visible.sort(key=lambda pair: 0 if resolved_key(pair[1]) == priority_group else 1)
+        elif priority_track:
+            visible.sort(key=lambda pair: 0 if str(pair[1].get('cid') or pair[1].get('path') or '') == priority_track else 1)
+
         rendered_album_keys = set()
         shown = 0
         rendered = 0
+        offset = self._playlist_rendered_entries if append else 0
+        total_entries = 0
+        # Count actual displayed entries (albums are one entry when grouped).
+        for index, track in visible:
+            key = resolved_key(track)
+            if key in grouped_keys:
+                if key in rendered_album_keys:
+                    continue
+                rendered_album_keys.add(key)
+            total_entries += 1
+        rendered_album_keys.clear()
+        self._playlist_total_entries = total_entries
 
         for i, track in visible:
-            album_key = self._album_key(track)
+            album_key = resolved_key(track)
             if album_key in rendered_album_keys:
                 continue
-            if self.source_kind == "online" and rendered >= self.online_limit:
+            if album_key in grouped_keys:
+                rendered_album_keys.add(album_key)
+            entry_number = rendered
+            rendered += 1
+            if entry_number < offset:
+                continue
+            if self.source_kind == "online" and entry_number >= self.online_limit:
                 remaining += 1
                 continue
+            if query and entry_number in (0, 6):
+                heading = QLabel(TXT('最相关结果 · 同专辑已合并' if entry_number == 0 else '其他可能匹配',
+                                     'Top results · grouped by album' if entry_number == 0 else 'Other possible matches'))
+                heading.setStyleSheet('font-size:12px; font-weight:700; color:#74859e; padding:11px 9px 4px;')
+                self.playlist_layout.insertWidget(self.playlist_layout.count() - 1, heading)
 
             if album_key in grouped_keys:
-                if album_key in rendered_album_keys:
-                    continue
-                rendered_album_keys.add(album_key)
-
                 members = list(album_members[album_key])
                 members.sort(
                     key=lambda pair: (
@@ -3413,9 +5029,9 @@ class MusicPage(QWidget):
                 # "First song" means the first song after album-track sorting.
                 first_index, first_track = members[0]
                 self._ensure_cover(first_track)
-                album_name = str(
-                    first_track.get("album", "") or ""
-                ).strip()
+                album_name = next((str(item.get('album') or '').strip()
+                                   for _, item in members if str(item.get('album') or '').strip()),
+                                  TXT('未命名专辑', 'Untitled Album'))
 
                 header = MusicAlbumHeader(
                     album_name,
@@ -3436,6 +5052,7 @@ class MusicPage(QWidget):
                 body_layout.setSpacing(2)
                 body.setVisible(False)
                 self.playlist_layout.insertWidget(self.playlist_layout.count() - 1, body)
+                self._playlist_entry_widgets['group:' + album_key] = (header, body)
                 def toggle_group(_checked=False, key=album_key, widget=body, title=header, group=members):
                     expanded = key not in self.album_expanded
                     if expanded:
@@ -3444,7 +5061,7 @@ class MusicPage(QWidget):
                             for member_index, member_track in group:
                                 self._ensure_cover(member_track)
                                 row = MusicTrackRow(member_index, member_track, self._pixmap_for_track(member_track, 64))
-                                row.clicked.connect(self.select_track)
+                                row.clicked.connect(self._select_playlist_track)
                                 row.favoriteToggled.connect(self._set_track_favorite)
                                 row.categoryRequested.connect(self._set_track_category_dialog)
                                 widget.layout().addWidget(row)
@@ -3471,11 +5088,15 @@ class MusicPage(QWidget):
                     widget._height_animation = animation
                     animation.start()
                 header.toggled.connect(toggle_group)
+                if album_key == priority_group and album_key in grouped_keys:
+                    # Expand the song's album automatically when promoted.
+                    self.album_expanded.add(album_key)
                 if album_key in self.album_expanded:
+                    # Materialize the expanded rows without accidentally
+                    # collapsing a previously opened folder.
                     self.album_expanded.discard(album_key)
                     toggle_group()
                 shown += len(members)
-                rendered += 1
                 continue
 
             # Albumless songs and albums represented by only one visible track
@@ -3486,7 +5107,7 @@ class MusicPage(QWidget):
                 track,
                 self._pixmap_for_track(track, 64)
             )
-            row.clicked.connect(self.select_track)
+            row.clicked.connect(self._select_playlist_track)
             row.favoriteToggled.connect(self._set_track_favorite)
             row.categoryRequested.connect(self._set_track_category_dialog)
             if track.get("online"):
@@ -3495,10 +5116,12 @@ class MusicPage(QWidget):
                 self.playlist_layout.count() - 1,
                 row
             )
+            song_key = str(track.get('cid') or track.get('path') or '')
+            self._playlist_entry_widgets['song:' + song_key] = (row,)
             shown += 1
-            rendered += 1
 
-        if shown == 0:
+        self._playlist_rendered_entries = min(self.online_limit, total_entries) if self.source_kind == 'online' else total_entries
+        if shown == 0 and total_entries == 0:
             empty = QLabel(
                 TXT(
                     "这个分类里还没有歌曲",
@@ -3513,13 +5136,22 @@ class MusicPage(QWidget):
                 self.playlist_layout.count() - 1,
                 empty
             )
+        self._playlist_more_widget = None
         if remaining > 0:
-            more = FloatingButton(TXT(f"显示更多 · 剩余 {remaining} 首", f"Show more · {remaining} remaining"))
+            more = FloatingButton(TXT(f"显示更多 · 剩余 {remaining} 项", f"Show more · {remaining} more"))
             more.clicked.connect(self._show_more_online)
             self.playlist_layout.insertWidget(self.playlist_layout.count() - 1, more)
+            self._playlist_more_widget = more
         if ACTIVE_THEME == "day":
-            for widget in self.playlist_host.findChildren(QWidget):
-                recolor_widget(widget)
+            # Recolor only newly appended widgets, not the complete history.
+            if append:
+                for pos in range(self.playlist_layout.count()):
+                    w = self.playlist_layout.itemAt(pos).widget()
+                    if w is not None and pos >= max(0, self.playlist_layout.count() - (shown * 2 + 4)):
+                        recolor_widget(w)
+            else:
+                for widget in self.playlist_host.findChildren(QWidget):
+                    recolor_widget(widget)
         # Preserve the viewport as rows are appended. Never queue a delayed
         # scroll update: rapid wheel events could race with an older rebuild.
         bar = self.playlist_scroll.verticalScrollBar()
@@ -3530,8 +5162,8 @@ class MusicPage(QWidget):
 
     def _show_more_online(self):
         self._more_scheduled = False
-        self.online_limit += 55
-        self._rebuild_playlist()
+        self.online_limit += 75
+        self._rebuild_playlist(append=True)
 
     def _placeholder_cover(self):
         pix = QPixmap(160, 160)
@@ -3547,12 +5179,25 @@ class MusicPage(QWidget):
         return pix
 
     def _pixmap_for_track(self, track, size=160):
-        data = track.get("cover_bytes")
-        if data:
-            pix = QPixmap()
-            if pix.loadFromData(data):
-                return pix.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        return self._placeholder_cover().scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        data = track.get('cover_bytes')
+        key = (str(track.get('cid') or track.get('path') or id(track)), size)
+        cache = self._cover_pixmap_cache
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        pix = QPixmap()
+        if data and pix.loadFromData(data):
+            pix = pix.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        else:
+            pix = self._placeholder_cover().scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            # Never cache placeholders: a background cover fetch must replace them.
+            return pix
+        if len(cache) >= self._cover_pixmap_cache_max:
+            # Bounded memory; insertion order gives approximate FIFO eviction.
+            for stale_key in list(cache)[:100]:
+                cache.pop(stale_key, None)
+        cache[key] = pix
+        return pix
 
     def _ensure_cover(self, track):
         if not track.get("online") or track.get("cover_bytes") or not track.get("cover_url"):
@@ -3570,7 +5215,7 @@ class MusicPage(QWidget):
         if self.source_kind != "online" or self._more_scheduled:
             return
         scrollbar = self.playlist_scroll.verticalScrollBar()
-        if scrollbar.maximum() > 0 and value >= scrollbar.maximum() - 180 and self.online_limit < len(self.tracks):
+        if scrollbar.maximum() > 0 and value >= scrollbar.maximum() - 180 and self.online_limit < self._playlist_total_entries:
             self._more_scheduled = True
             QTimer.singleShot(100, self._show_more_online)
 
@@ -3610,6 +5255,9 @@ class MusicPage(QWidget):
             self._request_credits(track)
         self.current_lyrics = track.get("lyrics", [])
         self.current_lyric_index = -1
+        if track.get('online'):
+            self._request_official_lyrics(track)
+            self.current_lyrics = track.get('lyrics', [])
         self.player.stop()
         self.player.setSource(QUrl())
         if track.get("online") and autoplay:
@@ -3636,6 +5284,11 @@ class MusicPage(QWidget):
         self.current_time.setText("0:00")
         self._update_lyric_roller(-1)
         self._show_track_details(track)
+        if track.get('online') and track.get('album_cid') and not track.get('intro'):
+            album_cid = str(track['album_cid'])
+            if album_cid not in self._album_preview_pending and album_cid not in self._album_preview_done:
+                self._album_preview_pending.add(album_cid)
+                self._submit('album_preview:' + album_cid, siren.album_detail, album_cid)
         self.save_online_btn.setVisible(bool(track.get("online")))
         if autoplay and not track.get("online"):
             self.player.play()
@@ -3779,7 +5432,22 @@ class MusicPage(QWidget):
 
     def _update_lyric_roller(self, current):
         if not self.current_lyrics:
-            slot_lines = [[], [], [], [TXT("暂无歌词", "No lyrics available")], [], [], []]
+            status = ''
+            if 0 <= self.current_index < len(self.tracks):
+                current_track = self.tracks[self.current_index]
+                if current_track.get('online'):
+                    status = self._lyric_state.get(str(current_track.get('cid') or ''), '')
+            if status == 'loading':
+                message = TXT('正在获取官方歌词…', 'Loading official lyrics…')
+            elif status == 'absent':
+                message = TXT('官方未提供歌词（可能为纯音乐／伴奏）',
+                              'No official lyrics available (possibly instrumental)')
+            elif status == 'failed':
+                message = TXT('歌词加载失败，请重新选择歌曲重试',
+                              'Lyrics request failed; reselect to retry')
+            else:
+                message = TXT('暂无歌词', 'No lyrics available')
+            slot_lines = [[], [], [], [message], [], [], []]
         else:
             slot_lines = []
             for offset in range(-3, 4):
@@ -4126,6 +5794,9 @@ class MusicWindow(QMainWindow):
         self.page.executor.shutdown(wait=False, cancel_futures=True)
         self.page.media_executor.shutdown(wait=False, cancel_futures=True)
         self.page.metadata_executor.shutdown(wait=False, cancel_futures=True)
+        # No pending workers use the SQLite connection; close it on the GUI
+        # thread so Windows can safely release the file lock on exit.
+        self.page.metadata_db.close()
         def clean_after_network():
             self.page.executor.shutdown(wait=True)
             self.page.media_executor.shutdown(wait=True)
