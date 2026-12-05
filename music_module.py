@@ -24,10 +24,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 import monster_siren_client as siren
 from music_metadata_store import MusicMetadataStore, FIELDS as METADATA_FIELDS
+from news_carousel import NewsCarousel, load_news_entries, load_news_effects
+from velia_spine.pet import SpinePetOverlay
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, Property, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from shiboken6 import isValid as _qt_is_valid
 from PySide6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QCheckBox, QColorDialog, QComboBox,
     QDialog, QDialogButtonBox, QFileDialog, QFontComboBox, QFrame, QGraphicsDropShadowEffect,
@@ -53,6 +56,8 @@ CACHE_DIR = LOCAL_DIR / "cache"
 ARTWORK_DIR = LOCAL_DIR / "artwork_cache"
 LYRIC_CACHE_DIR = LOCAL_DIR / "lyrics"  # Persistent per-CID official LRC cache
 RECENTLY_PLAYED_FILE = PREFERENCE_DIR / "recently_played.json"
+NEWS_DIR = BASE_DIR / "news"  # Optional local editorial folder, absent in release builds.
+LOCAL_ADDED_FILE = PREFERENCE_DIR / "local_music_added.json"
 SETTINGS_FILE = PREFERENCE_DIR / "settings.json"
 LIBRARY_STATE_FILE = PREFERENCE_DIR / "library_state.json"
 DISCOVERY_FILTERS_FILE = PREFERENCE_DIR / "music_discovery_filters.json"
@@ -1450,6 +1455,8 @@ class MusicPage(QWidget):
         # Playback history is stored separately from the existing favorites and
         # cache databases. Only successfully playing tracks enter this list.
         self._recent_history = self._read_recent_history()
+        self._local_added_dates = self._read_local_added_dates()
+        self._calendar_cover_widgets = {}  # CID -> live thumbnail labels
         self._recent_last_saved = 0.0
         self._recent_active_key = ''
         self._resume_requested = None
@@ -1947,7 +1954,7 @@ class MusicPage(QWidget):
                 if track:
                     track['intro'] = value.get('intro', '')
                     latest_label = getattr(self, '_home_latest_cover_labels', {}).get(cid)
-                if latest_label is not None:
+                if latest_label is not None and _qt_is_valid(latest_label):
                     latest_label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
                 if cid == getattr(self, 'home_daily_cid', None):
                         self._refresh_daily_song()
@@ -1982,10 +1989,19 @@ class MusicPage(QWidget):
                             self.hero_cover.setPixmap(_rounded_cover(self._pixmap_for_track(track, 112), 112, 17))
                         break
                 for label, size, radius in list(self._cover_widgets.get(cid, [])):
+                    if not _qt_is_valid(label):
+                        continue
                     label.setPixmap(_rounded_cover(self._pixmap_for_track(track, size), size, radius))
                 latest_label = getattr(self, '_home_latest_cover_labels', {}).get(cid)
-                if latest_label is not None:
+                if latest_label is not None and _qt_is_valid(latest_label):
                     latest_label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
+                for calendar_label, cover_size in getattr(self, '_calendar_cover_widgets', {}).get(cid, []):
+                    try:
+                        if calendar_label.isVisible() and track is not None:
+                            calendar_label.setPixmap(_rounded_cover(
+                                self._pixmap_for_track(track, cover_size), cover_size, 10))
+                    except RuntimeError:
+                        pass
                 if any(entry.get('key') == 'siren/' + cid for entry in self._recent_history):
                     self._refresh_recently_played()
                 if cid == getattr(self, 'home_daily_cid', None):
@@ -2246,7 +2262,6 @@ class MusicPage(QWidget):
         self.home_msr_note.setText(TXT('塞壬唱片 · 在线曲目与本地音乐', 'Monster Siren · online and local music'))
         self.home_msr_button.setText(TXT('进入音乐库  ↗', 'Enter Library  ↗'))
         self.home_recent_heading.setText(TXT('最近听过', 'Recently Played'))
-        self.home_recent_note.setText(TXT('最近播放的歌曲 · 点击可继续收听', 'Your recently played tracks · click to continue'))
         self.home_calendar_heading.setText(TXT('塞壬发行日历', 'Monster Siren Release Calendar'))
         self.home_calendar_open_btn.setText(TXT('查看发行日历  ↗', 'Open Release Calendar  ↗'))
         self._refresh_recently_played()
@@ -2345,6 +2360,8 @@ class MusicPage(QWidget):
                                    VisibleComboBox, VisibleCheckBox, VisibleFontComboBox)):
                 widget.update()
         day = ACTIVE_THEME == 'day'
+        if hasattr(self, 'home_news_carousel'):
+            self.home_news_carousel.set_theme(day)
         for card in self.findChildren(QFrame, 'homePanel'):
             card.setStyleSheet('QFrame#homePanel { background:%s; border:1px solid %s; border-radius:24px; } '
                                'QFrame#homePanel:hover { border-color:%s; }' %
@@ -2784,12 +2801,65 @@ class MusicPage(QWidget):
         # self.main_stack.addWidget(self._build_discovery_view())
         self.main_stack.addWidget(self._build_date_filter_view())
         self.main_stack.addWidget(self._build_release_calendar_view())
+        self.main_stack.addWidget(self._build_news_detail_view())
         self._page_before_settings = 2
         self.home_btn = FloatingButton(TXT("主页", "Home"))
         self.home_btn.clicked.connect(lambda: self.main_stack.setCurrentIndex(2))
         top.insertWidget(1, self.home_btn)
         self.main_stack.setCurrentIndex(2)
+        self._debug_last_ctrl_s = 0.0
+        self._debug_refreshing_home = False
+        self._debug_refresh_shortcut = QShortcut(QKeySequence('Ctrl+R'), self)
+        self._debug_refresh_shortcut.setContext(Qt.WindowShortcut)
+        self._debug_refresh_shortcut.activated.connect(self._debug_reset_home)
+        self._debug_sit_shortcut = QShortcut(QKeySequence('Ctrl+S'), self)
+        self._debug_sit_shortcut.setContext(Qt.WindowShortcut)
+        self._debug_sit_shortcut.activated.connect(self._debug_double_ctrl_s)
 
+    def _debug_reset_home(self):
+        """Rebuild the Home page once without resetting audio or network services."""
+        if self._debug_refreshing_home:
+            return
+        self._debug_refreshing_home = True
+        try:
+            self._debug_last_ctrl_s = 0.0
+            old_home = self.main_stack.widget(2)
+            # Home widgets are deleted by Qt; Python dictionaries may still hold
+            # their wrappers. Reset the ID sentinel as well as every cached label
+            # BEFORE any queued network response can refresh the new page.
+            self._home_latest_ids = ()
+            self._home_latest_cover_labels = {}
+            self._home_latest_age_labels = {}
+            overlay = getattr(self, 'home_spine_overlay', None)
+            if overlay is not None:
+                # Stop the old pet before creating another animation instance.
+                overlay.hide()
+                timer = getattr(overlay, '_timer', None)
+                if timer is not None:
+                    timer.stop()
+            self.main_stack.removeWidget(old_home)
+            old_home.hide()
+            old_home.deleteLater()
+            fresh_home = self._build_home_view()
+            self.main_stack.insertWidget(2, fresh_home)
+            self.main_stack.setCurrentIndex(2)
+            QTimer.singleShot(0, self.home_spine_overlay.reposition)
+        finally:
+            self._debug_refreshing_home = False
+
+    def _debug_double_ctrl_s(self):
+        """Require two Ctrl+S presses within 900 ms before force-sitting."""
+        now = time.monotonic()
+        previous = self._debug_last_ctrl_s
+        self._debug_last_ctrl_s = now
+        if self.main_stack.currentIndex() != 2:
+            self._debug_last_ctrl_s = 0.0
+            return
+        if previous and 0.08 <= now-previous <= 0.9:
+            self._debug_last_ctrl_s = 0.0
+            overlay = getattr(self, 'home_spine_overlay', None)
+            if overlay is not None:
+                overlay.force_pet_sit()
 
     # ------------------------------------------------------------------
     # Recently Played: small local JSON, never records merely browsing a song.
@@ -2940,10 +3010,50 @@ class MusicPage(QWidget):
         holder.addStretch(1)
 
     # ------------------------------------------------------------------
-    # Release calendar: use official dates when present; estimated album dates
-    # remain explicitly marked. Undated tracks cannot be assigned to a day.
+    # Added-date registry is deliberately separate from release metadata.
+    # User-imported tracks: first day Velia observed the file in local/music.
+    # Store a stable per-track key so refresh/restart doesn't reset it.
     # ------------------------------------------------------------------
-    def _calendar_dated_tracks(self, month=None, day=None):
+    @staticmethod
+    def _read_local_added_dates():
+        try:
+            values = json.loads(LOCAL_ADDED_FILE.read_text(encoding='utf-8'))
+            if isinstance(values, dict):
+                return {str(k): str(v) for k, v in values.items()
+                        if isinstance(k, str) and isinstance(v, str)
+                        and re.fullmatch(r'\d{4}-\d{2}-\d{2}', v)}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def _register_local_added_dates(self, tracks):
+        """Persist the first observed day; refresh must never rewrite it."""
+        today = date.today().isoformat()
+        modified = False
+        for track in tracks:
+            if track.get('_siren_saved_copy'):
+                continue  # An official song saved locally is not a new user import.
+            key = self._track_key(track.get('path', ''))
+            if not key:
+                continue
+            if key not in self._local_added_dates:
+                self._local_added_dates[key] = today
+                modified = True
+            track['added_date'] = self._local_added_dates[key]
+        if modified:
+            try:
+                _write_json(LOCAL_ADDED_FILE, self._local_added_dates)
+            except OSError:
+                pass
+        if hasattr(self, 'calendar_days_grid'):
+            self._refresh_home_calendar_summary()
+            self._refresh_release_calendar()
+
+    # ------------------------------------------------------------------
+    # Release calendar: official / estimated release dates for online tracks,
+    # first-added dates for user-imported local audio (never conflate them).
+    # ------------------------------------------------------------------
+    def _calendar_dated_entries(self, month=None, day=None):
         results = []
         for track in self.online_tracks:
             raw = str(track.get('date') or '')
@@ -2951,26 +3061,72 @@ class MusicPage(QWidget):
                 stamp = datetime.strptime(raw[:10], '%Y-%m-%d').date()
             except (ValueError, TypeError):
                 continue
-            value = stamp.year * 12 + stamp.month - 1
-            if month is not None and value != month:
+            index_month = stamp.year * 12 + stamp.month - 1
+            if month is not None and index_month != month:
                 continue
             if day is not None and stamp.day != day:
                 continue
-            results.append((stamp, track))
+            confidence = ('official' if track.get('date_confidence') == 'confirmed'
+                          else 'estimated')
+            results.append((stamp, track, confidence))
+        for track in self.local_tracks:
+            if track.get('_siren_saved_copy'):
+                continue
+            key = self._track_key(track.get('path', ''))
+            raw = str(self._local_added_dates.get(key) or track.get('added_date') or '')
+            try:
+                stamp = datetime.strptime(raw[:10], '%Y-%m-%d').date()
+            except (ValueError, TypeError):
+                continue
+            if month is not None and stamp.year * 12 + stamp.month - 1 != month:
+                continue
+            if day is not None and stamp.day != day:
+                continue
+            results.append((stamp, track, 'added'))
         results.sort(key=lambda item: (item[0], str(item[1].get('title') or '')))
         return results
+
+    def _calendar_dated_tracks(self, month=None, day=None):
+        """Backwards-compatible official release list for home summary."""
+        return [(stamp, track) for stamp, track, kind in self._calendar_dated_entries(month, day)
+                if kind != 'added']
+
+    @staticmethod
+    def _calendar_release_group(track):
+        return (str(track.get('album_cid') or '') or
+                str(track.get('album') or '').strip().casefold() or
+                str(track.get('cid') or track.get('path') or ''))
+
+    def _calendar_open_track(self, track):
+        if track.get('online'):
+            self._open_latest_track(str(track.get('cid') or ''))
+            return
+        key = self._track_key(track.get('path', ''))
+        for index, candidate in enumerate(self.local_tracks):
+            if self._track_key(candidate.get('path', '')) == key:
+                if self.source_kind != 'local':
+                    # Source switches reset the current visible playlist.
+                    self.source_combo.setCurrentIndex(1)
+                self.main_stack.setCurrentIndex(0)
+                self._open_and_promote_track(index, autoplay=False)
+                return
+
+    def _calendar_click_day(self, day):
+        self._calendar_selected_day = day
+        self._refresh_release_calendar()
 
     def _refresh_home_calendar_summary(self):
         if not hasattr(self, 'home_calendar_summary'):
             return
         current = date.today()
         month = current.year * 12 + current.month - 1
-        found = self._calendar_dated_tracks(month)
-        confirmed = sum(track.get('date_confidence') == 'confirmed' for _, track in found)
-        estimated = len(found) - confirmed
+        found = self._calendar_dated_entries(month)
+        confirmed = sum(kind == 'official' for _, _, kind in found)
+        estimated = sum(kind == 'estimated' for _, _, kind in found)
+        added = sum(kind == 'added' for _, _, kind in found)
         self.home_calendar_summary.setText(TXT(
-            f'{current.year} 年 {current.month} 月 · {len(found)} 首已识别日期的歌曲（官方 {confirmed} / 估计 {estimated}）',
-            f'{current:%B %Y} · {len(found)} dated tracks ({confirmed} official / {estimated} estimated)'))
+            f'{current.year} 年 {current.month} 月 · {len(found)} 首（官方 {confirmed} / 估计 {estimated} / 加入 {added}）',
+            f'{current:%B %Y} · {len(found)} tracks ({confirmed} official / {estimated} estimated / {added} added)'))
 
     def _open_release_calendar(self):
         self._calendar_month = date.today().year * 12 + date.today().month - 1
@@ -3002,8 +3158,8 @@ class MusicPage(QWidget):
         toolbar.addWidget(back)
         layout.addLayout(toolbar)
         description = QLabel(TXT(
-            '按已识别日期排列。标注「估计」的日期根据资源路径推定，并非官方发行公告。',
-            'Dates marked Estimated are inferred from asset paths, not official release announcements.'))
+            '每个日期显示专辑封面。官方日期和资源路径估计日期分开标注；自己添加的歌曲按首次加入 Velia 的日期显示「加入日期」。',
+            'Album covers by date. Official and estimated dates are distinguished; imported local music uses the first-added date.'))
         description.setWordWrap(True)
         description.setStyleSheet('color:#8e9eb1; font-size:12px;')
         layout.addWidget(description)
@@ -3051,19 +3207,22 @@ class MusicPage(QWidget):
         year, zero_based_month = divmod(position, 12)
         month = zero_based_month + 1
         self.calendar_month_heading.setText(TXT(f'{year} 年 {month:02d} 月', f'{year}-{month:02d}'))
-        matches = self._calendar_dated_tracks(position)
-        official = sum(track.get('date_confidence') == 'confirmed' for _, track in matches)
+        matches = self._calendar_dated_entries(position)
+        official = sum(kind == 'official' for _, _, kind in matches)
+        estimated = sum(kind == 'estimated' for _, _, kind in matches)
+        added = sum(kind == 'added' for _, _, kind in matches)
         self.calendar_month_stats.setText(TXT(
-            f'{len(matches)} 首曲目 · 官方 {official} · 估计 {len(matches)-official}',
-            f'{len(matches)} tracks · official {official} · estimated {len(matches)-official}'))
+            f'{len(matches)} 首曲目 · 官方 {official} · 估计 {estimated} · 加入日期 {added}',
+            f'{len(matches)} tracks · official {official} · estimated {estimated} · added {added}'))
         by_day = {}
-        for stamp, track in matches:
-            by_day.setdefault(stamp.day, []).append(track)
+        for stamp, track, kind in matches:
+            by_day.setdefault(stamp.day, []).append((track, kind))
         while self.calendar_days_grid.count():
             item = self.calendar_days_grid.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
+        self._calendar_cover_widgets = {}
         week_names = (['一', '二', '三', '四', '五', '六', '日'] if APP_SETTINGS['language'] == 'zh'
                       else ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
         for col, day_name in enumerate(week_names):
@@ -3076,33 +3235,88 @@ class MusicPage(QWidget):
             cell_position = first_day + day - 1
             row, col = divmod(cell_position, 7)
             songs = by_day.get(day, [])
-            official_day = sum(x.get('date_confidence') == 'confirmed' for x in songs)
-            count_label = (f'\n{len(songs)} ' + TXT('首', 'tracks') + (' · ' + TXT('估计', 'est.') if official_day < len(songs) else '')
-                           if songs else '')
-            btn = FloatingButton(str(day) + count_label)
-            btn.setMinimumHeight(53)
-            btn.setEnabled(bool(songs))
-            btn.setToolTip(TXT('查看这一天的曲目', 'View this day’s tracks'))
-            btn.clicked.connect(lambda _=False, chosen=day: self._calendar_select_day(chosen))
-            self.calendar_days_grid.addWidget(btn, row + 1, col)
+            card = ClickableHomePanel()
+            card.setObjectName('calendarDateCard')
+            card.setCursor(Qt.PointingHandCursor if songs else Qt.ArrowCursor)
+            card.setMinimumHeight(150)
+            card.setMinimumWidth(100)
+            card.setStyleSheet(
+                'QFrame#calendarDateCard { background:%s; border:1px solid %s; border-radius:15px; } '
+                'QFrame#calendarDateCard:hover { border-color:%s; }' %
+                (('#ffffff', '#bfcada', '#6f8dac') if ACTIVE_THEME == 'day' else
+                 ('#181d27', '#344052', '#849cc0')))
+            if songs:
+                card.clicked.connect(lambda selected=day: self._calendar_click_day(selected))
+            body = QVBoxLayout(card)
+            body.setContentsMargins(7, 5, 7, 7)
+            body.setSpacing(4)
+            day_label = QLabel(str(day))
+            day_label.setAlignment(Qt.AlignCenter)
+            day_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            day_label.setStyleSheet('font-size:15px; font-weight:700; border:0; background:transparent;')
+            body.addWidget(day_label)
+            if songs:
+                # Keep one cover per distinct album, rather than six identical
+                # images for a six-track OST. Show at most two album covers.
+                unique = []
+                seen = set()
+                for track, kind in songs:
+                    group = self._calendar_release_group(track)
+                    if group in seen:
+                        continue
+                    seen.add(group)
+                    unique.append(track)
+                covers = QHBoxLayout()
+                covers.setSpacing(3)
+                size = 79 if len(unique) == 1 else 61
+                for song in unique[:2]:
+                    art = QLabel()
+                    art.setAlignment(Qt.AlignCenter)
+                    art.setFixedSize(size, size)
+                    art.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                    art.setStyleSheet('background:transparent; border:0;')
+                    art.setPixmap(_rounded_cover(self._pixmap_for_track(song, size), size, 10))
+                    covers.addWidget(art, 0, Qt.AlignCenter)
+                    if song.get('online'):
+                        self._calendar_cover_widgets.setdefault(str(song.get('cid')), []).append((art, size))
+                        self._ensure_cover(song)
+                body.addLayout(covers)
+                tags = set(kind for _, kind in songs)
+                if 'added' in tags:
+                    detail = TXT('加入日期', 'Added date')
+                elif 'estimated' in tags:
+                    detail = TXT('估计', 'Estimated')
+                else:
+                    detail = TXT('官方', 'Official')
+                count = QLabel(TXT(f'{len(songs)} 首 · {detail}', f'{len(songs)} · {detail}'))
+                count.setAlignment(Qt.AlignCenter)
+                count.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                count.setStyleSheet('font-size:10px; color:#8e9eb1; border:0; background:transparent;')
+                body.addWidget(count)
+                card.setToolTip(TXT(f'{month} 月 {day} 日：{len(songs)} 首 · 点击查看',
+                                    f'{month}/{day}: {len(songs)} songs · click to view'))
+            else:
+                body.addStretch(1)
+            self.calendar_days_grid.addWidget(card, row + 1, col)
         if self._calendar_selected_day not in by_day:
             self._calendar_selected_day = next(iter(sorted(by_day)), None)
         day = self._calendar_selected_day
         self.calendar_selection_header.setText(
             TXT(f'{month} 月 {day} 日', f'{year}-{month:02d}-{day:02d}') if day else
-            TXT('本月暂无可识别日期的歌曲', 'No dated releases found this month'))
+            TXT('本月暂无记录', 'No tracks recorded this month'))
         while self.calendar_songs_layout.count():
             item = self.calendar_songs_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-        for song in by_day.get(day, []):
-            confidence = (TXT('官方', 'Official') if song.get('date_confidence') == 'confirmed'
-                          else TXT('估计', 'Estimated'))
-            label = f"{song.get('title') or '—'}   ·   {song.get('album') or '—'}   [{confidence}]"
-            button = FloatingButton(label)
+        for song, kind in by_day.get(day, []):
+            kind_label = {'official': TXT('官方', 'Official'),
+                          'estimated': TXT('估计', 'Estimated'),
+                          'added': TXT('加入日期', 'Added date')}[kind]
+            button = FloatingButton(
+                f"{song.get('title') or '—'}   ·   {song.get('album') or '—'}   [{kind_label}]")
             button.setToolTip(TXT('打开歌曲详情', 'Open track details'))
-            button.clicked.connect(lambda _=False, cid=str(song.get('cid')): self._open_latest_track(cid))
+            button.clicked.connect(lambda _=False, track=song: self._calendar_open_track(track))
             self.calendar_songs_layout.addWidget(button)
 
     def _build_date_filter_view(self):
@@ -3378,6 +3592,85 @@ class MusicPage(QWidget):
         layout.addWidget(heading)
         return panel, layout, heading
 
+    def _build_news_detail_view(self):
+        """Local article detail, fully authored by news/news.json."""
+        page = QScrollArea()
+        page.setFrameShape(QFrame.NoFrame)
+        page.setWidgetResizable(True)
+        host = QWidget()
+        body = QVBoxLayout(host)
+        body.setContentsMargins(35, 26, 35, 40)
+        body.setSpacing(17)
+        top = QHBoxLayout()
+        self.news_detail_category = QLabel('')
+        self.news_detail_category.setStyleSheet('color:#8c9ab2; font-size:12px;')
+        top.addWidget(self.news_detail_category)
+        top.addStretch()
+        back = FloatingButton(TXT('返回主页', 'Back to Home'))
+        back.clicked.connect(lambda: self.main_stack.setCurrentIndex(2))
+        top.addWidget(back)
+        body.addLayout(top)
+        self.news_detail_title = QLabel('')
+        self.news_detail_title.setWordWrap(True)
+        self.news_detail_title.setTextFormat(Qt.PlainText)
+        self.news_detail_title.setStyleSheet('font-size:30px; font-weight:700;')
+        body.addWidget(self.news_detail_title)
+        self.news_detail_lead = QLabel('')
+        self.news_detail_lead.setWordWrap(True)
+        self.news_detail_lead.setTextFormat(Qt.PlainText)
+        self.news_detail_lead.setStyleSheet('font-size:15px; color:#92a1b4;')
+        body.addWidget(self.news_detail_lead)
+        self.news_detail_cover = QLabel()
+        self.news_detail_cover.setMinimumHeight(280)
+        self.news_detail_cover.setMaximumHeight(460)
+        self.news_detail_cover.setAlignment(Qt.AlignCenter)
+        self.news_detail_cover.setStyleSheet('border-radius:20px; background:#151e2c;')
+        body.addWidget(self.news_detail_cover)
+        self.news_detail_text_host = QWidget()
+        self.news_detail_text_layout = QVBoxLayout(self.news_detail_text_host)
+        self.news_detail_text_layout.setContentsMargins(0, 0, 0, 0)
+        self.news_detail_text_layout.setSpacing(13)
+        body.addWidget(self.news_detail_text_host)
+        body.addStretch()
+        page.setWidget(host)
+        return page
+
+    def _open_news_detail(self, article):
+        if not isinstance(article, dict):
+            return
+        details = article.get('details', {})
+        self.news_detail_category.setText('  ·  '.join(filter(None,
+            (article.get('tag', ''), article.get('date', '')))))
+        self.news_detail_title.setText(details.get('title') or article.get('title', ''))
+        self.news_detail_lead.setText(details.get('lead', ''))
+        pixpath = details.get('image_path') or article.get('image_path')
+        pix = QPixmap(str(pixpath)) if pixpath else QPixmap()
+        if not pix.isNull():
+            self.news_detail_cover.setPixmap(pix.scaled(
+                1100, 440, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.news_detail_cover.show()
+        else:
+            self.news_detail_cover.hide()
+        while self.news_detail_text_layout.count():
+            item = self.news_detail_text_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        def add_text(value, heading=False):
+            label = QLabel(str(value))
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.PlainText)
+            label.setStyleSheet('font-size:20px; font-weight:700;' if heading
+                                else 'font-size:14px; line-height:1.6;')
+            self.news_detail_text_layout.addWidget(label)
+        for paragraph in details.get('body', []):
+            add_text(paragraph)
+        for section in details.get('sections', []):
+            if section.get('heading'):
+                add_text(section['heading'], True)
+            if section.get('text'):
+                add_text(section['text'])
+        self.main_stack.setCurrentIndex(5)
+
     def _build_home_view(self):
         page = QScrollArea()
         page.setWidgetResizable(True)
@@ -3390,43 +3683,61 @@ class MusicPage(QWidget):
         heading.setStyleSheet('font-size:29px; font-weight:700;')
         layout.addWidget(heading)
 
-        # Latest additions: use the raw asset date, never the inferred release date.
-        latest, latest_layout, self.home_latest_heading = self._home_panel(
+        # A single editorial module combines the news banner and new releases.
+        # Preserve the carousel's own full-bleed rounded clipping and the
+        # independent horizontal song-scroll; neither scroll area is nested
+        # inside a moving/animated container.
+        editorial_panel = HoverHomePanel()
+        editorial_panel.setObjectName('homePanel')
+        editorial_panel.setStyleSheet(
+            'QFrame#homePanel { background:#15181f; border:1px solid #303742; border-radius:24px; }')
+        editorial_layout = QVBoxLayout(editorial_panel)
+        editorial_layout.setContentsMargins(22, 22, 22, 22)
+        editorial_layout.setSpacing(15)
+
+        news_entries = load_news_entries(NEWS_DIR)
+        self.home_news_carousel = NewsCarousel(
+            news_entries, load_news_effects(NEWS_DIR), directory=NEWS_DIR)
+        self.home_news_carousel.set_theme(ACTIVE_THEME == 'day')
+        self.home_news_carousel.articleActivated.connect(self._open_news_detail)
+        editorial_layout.addWidget(self.home_news_carousel)
+
+        self.home_latest_heading = QLabel(
             TXT('信鸽推送 · 最新歌曲', 'Pigeon Post · New Arrivals'))
-        latest_note = QLabel(TXT(
-            '来自塞壬唱片的最新收录 · 日期取自原始资源路径，不进行发行日期回推',
-            'Recently listed tracks · raw cover asset date, without release-date adjustment'))
-        latest_note.setWordWrap(True)
-        latest_note.setStyleSheet('color:#98a7ba; font-size:12px; background:transparent; border:0;')
-        latest_layout.addWidget(latest_note)
-        self.home_latest_status = QLabel(TXT('正在读取最新曲目…', 'Loading recent tracks…'))
-        self.home_latest_status.setStyleSheet('color:#98a7ba; font-size:12px; background:transparent; border:0;')
-        latest_layout.addWidget(self.home_latest_status)
+        self.home_latest_heading.setStyleSheet(
+            'font-size:18px; font-weight:700; background:transparent; border:0;')
+        editorial_layout.addWidget(self.home_latest_heading)
+        self.home_latest_status = QLabel(
+            TXT('正在读取最新曲目…', 'Loading recent tracks…'))
+        self.home_latest_status.setStyleSheet(
+            'color:#98a7ba; font-size:12px; background:transparent; border:0;')
+        editorial_layout.addWidget(self.home_latest_status)
         self.home_latest_scroll = QScrollArea()
         self.home_latest_scroll.setWidgetResizable(True)
         self.home_latest_scroll.setFrameShape(QFrame.NoFrame)
         self.home_latest_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.home_latest_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.home_latest_scroll.setMinimumHeight(224)
-        self.home_latest_scroll.setStyleSheet('QScrollArea { background:transparent; border:0; }')
+        self.home_latest_scroll.setStyleSheet(
+            'QScrollArea { background:transparent; border:0; }')
         self.home_latest_host = QWidget()
         self.home_latest_row = QHBoxLayout(self.home_latest_host)
         self.home_latest_row.setContentsMargins(0, 2, 0, 8)
         self.home_latest_row.setSpacing(12)
         self.home_latest_scroll.setWidget(self.home_latest_host)
-        latest_layout.addWidget(self.home_latest_scroll)
-        layout.addWidget(latest)
+        editorial_layout.addWidget(self.home_latest_scroll)
+        layout.addWidget(editorial_panel)
+        # Transparent, asynchronous Spine 3.8 display, positioned over the
+        # editorial news artwork and optionally seated on its lower border.
+        # Missing model data simply hides this overlay without disabling news.
+        self.home_spine_overlay = SpinePetOverlay(
+            host, self.home_news_carousel, NEWS_DIR)
+        QTimer.singleShot(0, self.home_spine_overlay.reposition)
         QTimer.singleShot(0, self._refresh_latest_songs)
 
         # Playback history is intentionally a separate lightweight panel.
         recent, recent_layout, self.home_recent_heading = self._home_panel(
             TXT('最近听过', 'Recently Played'))
-        self.home_recent_note = QLabel(TXT(
-            '最近播放的歌曲 · 点击可继续收听',
-            'Your recently played tracks · click to continue'))
-        self.home_recent_note.setWordWrap(True)
-        self.home_recent_note.setStyleSheet('color:#98a7ba; font-size:12px; border:0; background:transparent;')
-        recent_layout.addWidget(self.home_recent_note)
         self.home_recent_scroll = QScrollArea()
         self.home_recent_scroll.setWidgetResizable(True)
         self.home_recent_scroll.setFrameShape(QFrame.NoFrame)
@@ -3499,8 +3810,7 @@ class MusicPage(QWidget):
         self.home_daily_meta = QLabel('')
         self.home_daily_meta.setWordWrap(True)
         daily_text.addWidget(self.home_daily_meta)
-        self.home_daily_intro = QLabel(TXT('从塞壬唱片音乐库中每日选出一首。',
-                                           'A daily pick from the Monster Siren catalogue.'))
+        self.home_daily_intro = QLabel('')
         self.home_daily_intro.setWordWrap(True)
         self.home_daily_intro.setMaximumHeight(58)
         daily_text.addWidget(self.home_daily_intro)
@@ -3515,12 +3825,6 @@ class MusicPage(QWidget):
 
         calendar_card, calendar_layout, self.home_calendar_heading = self._home_panel(
             TXT('塞壬发行日历', 'Monster Siren Release Calendar'))
-        calendar_sub = QLabel(TXT(
-            '按已识别发行日期回顾歌曲；官方日期与资源路径估计日期分开标记。',
-            'Browse songs by release date; official and asset-estimated dates are marked separately.'))
-        calendar_sub.setWordWrap(True)
-        calendar_sub.setStyleSheet('font-size:12px; color:#98a7ba; background:transparent; border:0;')
-        calendar_layout.addWidget(calendar_sub)
         self.home_calendar_summary = QLabel('')
         self.home_calendar_summary.setWordWrap(True)
         self.home_calendar_summary.setStyleSheet('font-size:13px; background:transparent; border:0;')
@@ -4023,19 +4327,19 @@ class MusicPage(QWidget):
         else:
             for raw_date, _, track in displayed:
                 age_label = self._home_latest_age_labels.get(str(track['cid']))
-                if age_label is not None:
+                if age_label is not None and _qt_is_valid(age_label):
                     age_label.setText(self._latest_age_text(raw_date, today))
                 label = self._home_latest_cover_labels.get(str(track['cid']))
-                if label is not None and track.get('cover_bytes'):
+                if label is not None and _qt_is_valid(label) and track.get('cover_bytes'):
                     label.setPixmap(_rounded_cover(self._pixmap_for_track(track, 100), 100, 14))
         if displayed:
             self.home_latest_status.setText(TXT(
-                f'最近 {len(displayed)} 首 · 按原始资源日期排序（非官方发行日）',
-                f'Latest {len(displayed)} tracks · raw asset date (not official release date)'))
+                f'最新 {len(displayed)} 首',
+                f'Latest {len(displayed)} tracks'))
         else:
             self.home_latest_status.setText(TXT(
-                '暂无可识别资源日期的歌曲；等待在线目录同步。',
-                'No dated cover resources yet; awaiting catalogue sync.'))
+                '暂无新歌',
+                'No new arrivals'))
 
     def _refresh_daily_song(self):
         if not hasattr(self, 'home_daily_title'):
@@ -4944,6 +5248,7 @@ class MusicPage(QWidget):
                 try:
                     stored = json.loads(sidecar.read_text(encoding="utf-8"))
                     if isinstance(stored, dict) and stored.get("source", "").startswith(siren.ROOT):
+                        info['_siren_saved_copy'] = True
                         for field in ("title", "artist", "album", "intro"):
                             info[field] = stored.get(field) or info.get(field, "")
                 except (OSError, ValueError):
@@ -4969,6 +5274,7 @@ class MusicPage(QWidget):
             tracks.append(info)
 
         self.local_tracks = tracks
+        self._register_local_added_dates(tracks)
         self.tracks = self.online_tracks if self.source_kind == "online" else self.local_tracks
         self._rebuild_playlist()
         self.scan_status.setText(TXT(

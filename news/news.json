@@ -1,0 +1,135 @@
+{
+  "schema_version": 2,
+  "articles": [
+    {
+      "id": "slot1",
+      "visible": true,
+      "tag": "VELIA · 更新",
+      "date": "2026-12",
+      "title": "信鸽推送：新歌一眼可见",
+      "subtitle": "最近上架的曲目集中呈现，随时进入歌曲详情。",
+      "image": "news_01.png",
+      "offset": {
+        "x": 0,
+        "y": 0,
+        "tag": [
+          0,
+          0
+        ],
+        "title": [
+          0,
+          0
+        ],
+        "subtitle": [
+          0,
+          0
+        ],
+        "extra_text": [
+          0,
+          0
+        ]
+      },
+      "extra_text": {
+        "text": "",
+        "font_size": 12,
+        "color": "#D6E5F5"
+      },
+      "details": {
+        "title": "信鸽推送：新歌一眼可见",
+        "lead": "查看近期加入塞壬唱片曲库的音乐。",
+        "body": [
+          "信鸽推送展示近期收录的曲目和封面，点击歌曲可进入详情。",
+          "此处为 Velia 应用内的示例新闻，替换 news.json 便可发布正式内容。"
+        ],
+        "image": "news_01.png",
+        "sections": []
+      }
+    },
+    {
+      "id": "slot2",
+      "visible": true,
+      "tag": "VELIA · 音乐发现",
+      "date": "2026-12",
+      "title": "塞壬发行日历：让音乐落在每一天",
+      "subtitle": "用封面回顾每个月的曲目，浏览官方发行与个人添加的音乐。",
+      "image": "news_02.png",
+      "offset": {
+        "x": 0,
+        "y": 0,
+        "tag": [
+          0,
+          0
+        ],
+        "title": [
+          0,
+          0
+        ],
+        "subtitle": [
+          0,
+          0
+        ],
+        "extra_text": [
+          0,
+          0
+        ]
+      },
+      "extra_text": {
+        "text": "",
+        "font_size": 12,
+        "color": "#D6E5F5"
+      },
+      "details": {
+        "title": "塞壬发行日历",
+        "lead": "从月历中回顾音乐。",
+        "body": [
+          "日历会区分已确认的发行日期、资源日期估算和本地音乐加入日期。"
+        ],
+        "image": "news_02.png",
+        "sections": []
+      }
+    },
+    {
+      "id": "slot3",
+      "visible": true,
+      "tag": "VELIA · 个人曲库",
+      "date": "2026-12",
+      "title": "最近听过：继续你的旋律",
+      "subtitle": "从熟悉的封面继续播放，轻松回到上次的收听位置。",
+      "image": "news_03.png",
+      "offset": {
+        "x": 0,
+        "y": 0,
+        "tag": [
+          0,
+          0
+        ],
+        "title": [
+          0,
+          0
+        ],
+        "subtitle": [
+          0,
+          0
+        ],
+        "extra_text": [
+          0,
+          0
+        ]
+      },
+      "extra_text": {
+        "text": "",
+        "font_size": 12,
+        "color": "#D6E5F5"
+      },
+      "details": {
+        "title": "最近听过",
+        "lead": "回到你的收听记录。",
+        "body": [
+          "最近听过会保存最近收听的歌曲与播放位置，以便继续播放。"
+        ],
+        "image": "news_03.png",
+        "sections": []
+      }
+    }
+  ]
+}
