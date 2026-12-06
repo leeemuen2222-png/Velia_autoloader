@@ -614,24 +614,28 @@ class SpineSpriteRenderer(SpineFrameRenderer):
         pivot = matrices[self.seat_index][4:6] if self.seat_index is not None else (0., 0.)
         return self._raster_geometry(geometry, pivot, antialias)
 
-    def render_dynamic(self, animation, time_seconds, joint_offsets, antialias=2):
+    def render_dynamic(self, animation, time_seconds, joint_offsets, antialias=2, *, pose_override=None):
         """Render a physics-modified native weighted mesh, not cutout PNG parts."""
         from .core.affine import weighted
         duration = float(self.model.animations[animation]['duration'])
         base, geometry, *_ = self.model.frame(
             animation, time_seconds % duration if duration > 0 else 0., gpu=True)
-        modified = joint_offsets.modified_matrices(base)
+        modified = joint_offsets.modified_matrices(pose_override if pose_override is not None else base)
         world_geom = []
         for region, path, weights, uv, tri, color, slot in geometry:
             world_geom.append((region,path,weighted(modified,weights),uv,tri,color,slot))
         pivot = modified[self.seat_index][4:6] if self.seat_index is not None else (0.,0.)
-        return self._raster_geometry(world_geom, pivot, antialias)
+        expanded = bool(getattr(joint_offsets,'grab_held',False) or abs(getattr(joint_offsets,'root_angle',0.))>.35)
+        size = (1024,1152) if expanded else (SPRITE_WIDTH,SPRITE_HEIGHT)
+        self.dynamic_origin = (size[0]/2.,size[1]/2.) if expanded else SPRITE_PIVOT
+        return self._raster_geometry(world_geom, pivot, antialias, size=size, origin=self.dynamic_origin)
 
-    def _raster_geometry(self, geometry, pivot, antialias=2):
+    def _raster_geometry(self, geometry, pivot, antialias=2, *, size=None, origin=None):
         aa = int(antialias)
         if aa not in (1, 2):
             raise ValueError('antialias must be 1 or 2')
-        width, height = SPRITE_WIDTH, SPRITE_HEIGHT
+        width, height = size or (SPRITE_WIDTH, SPRITE_HEIGHT)
+        origin = origin or SPRITE_PIVOT
         output = np.zeros((height*aa, width*aa, 4), np.float32) if ARRAY_RENDER else Image.new('RGBA', (width*aa, height*aa))
         for g in geometry:
             _, path, vertices, uv, tri, color, slot = g[:7]
@@ -643,8 +647,8 @@ class SpineSpriteRenderer(SpineFrameRenderer):
             alpha = ((int(color) & 255)/255)*((int(slot) & 255)/255)*(g[7] if len(g)>7 else 1)
             if alpha < 0.001:
                 continue
-            points = [((SPRITE_PIVOT[0]+(x-pivot[0])*SPRITE_UNIT_SCALE)*aa,
-                       (SPRITE_PIVOT[1]-(y-pivot[1])*SPRITE_UNIT_SCALE)*aa)
+            points = [((origin[0]+(x-pivot[0])*SPRITE_UNIT_SCALE)*aa,
+                       (origin[1]-(y-pivot[1])*SPRITE_UNIT_SCALE)*aa)
                       for x, y in vertices]
             th, tw = tex.shape[:2] if ARRAY_RENDER else (tex.height, tex.width)
             for i in range(0, len(tri)-2, 3):

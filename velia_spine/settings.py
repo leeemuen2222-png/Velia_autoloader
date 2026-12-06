@@ -39,11 +39,38 @@ DEFAULT_SETTINGS = {
     'ragdoll_spring': 17.0, 'ragdoll_damping': 7.0,
     'ragdoll_max_angle': 52.0, 'ragdoll_render_fps': 30,
     'ragdoll_base_animation': 'Relax',
+    'ragdoll_gravity_pull': 1.0,
+    'ragdoll_joint_mass_scale': 1.0,
+    'ragdoll_contact_restitution': 0.14,
+    'ragdoll_contact_friction': 0.65,
+    'ragdoll_physics_hz': 120,
+    'ragdoll_bone_blend_ms': 300,
+    'ragdoll_grab_radius_px': 32.0,
+    'ragdoll_body_drag_gain': 0.38,
+    'ragdoll_grabbed_limb_limit_degrees': 165.0,
+    'ragdoll_free_limb_limit_degrees': 105.0,
+    'ragdoll_grabbed_joint_compliance': 0.55,
+    'ragdoll_vector_solver': True,
+    'ragdoll_vector_constraint_iterations': 7,
+    'ragdoll_vector_velocity_damping': 4.0,
+    'ragdoll_vector_gravity_gain': 1.0,
+    'ragdoll_vector_mouse_gain': 1.0,
+    'ragdoll_vector_root_damping': 2.8,
+    'ragdoll_torque_response': 1.0,
+    'ragdoll_motion_sensitivity': 1.8,
+    'ragdoll_limb_swing_degrees': 90.0,
+    'ragdoll_drag_decay_ms': 85,
+    'ragdoll_drag_deadzone_px': 1.5,
+    'pet_throw_window_ms': 90,
+    'pet_throw_idle_ms': 90,
+    'pet_throw_min_speed': 95.0,
+    'ragdoll_blend_out_ms': 260,
     'ragdoll_landing_enabled': True,
     'ragdoll_landing_duration_ms': 550,
     'ragdoll_landing_impact': 0.55,
     'ragdoll_live_antialias': 1,
     'ragdoll_auto_fallback': True,
+    'ragdoll_renderer': 'gpu',
     'ragdoll_frame_budget_ms': 38.0,
     'ragdoll_slow_frame_limit': 4,
     'ragdoll_max_size_ratio': 1.4,
@@ -107,6 +134,31 @@ def load_spine_settings(news_dir):
         'ragdoll_render_fps': (int, 12, 60),
         'ragdoll_landing_duration_ms': (int, 100, 1500),
         'ragdoll_landing_impact': (float, 0.0, 2.0),
+        'ragdoll_gravity_pull': (float, 0.0, 2.0),
+        'ragdoll_joint_mass_scale': (float, 0.1, 5.0),
+        'ragdoll_contact_restitution': (float, 0.0, .75),
+        'ragdoll_contact_friction': (float, 0.0, 1.0),
+        'ragdoll_physics_hz': (int, 60, 240),
+        'ragdoll_bone_blend_ms': (int, 100, 1000),
+        'ragdoll_grab_radius_px': (float, 12., 75.),
+        'ragdoll_body_drag_gain': (float, 0.05, 1.0),
+        'ragdoll_grabbed_limb_limit_degrees': (float, 110., 175.),
+        'ragdoll_free_limb_limit_degrees': (float, 75., 155.),
+        'ragdoll_grabbed_joint_compliance': (float, 0.15, 1.0),
+        'ragdoll_vector_constraint_iterations': (int, 3, 12),
+        'ragdoll_vector_velocity_damping': (float, 0.2, 20.0),
+        'ragdoll_vector_gravity_gain': (float, 0.1, 2.0),
+        'ragdoll_vector_mouse_gain': (float, 0.1, 2.0),
+        'ragdoll_vector_root_damping': (float, 0.5, 10.0),
+        'ragdoll_torque_response': (float, 0.1, 2.5),
+        'ragdoll_motion_sensitivity': (float, 0.0, 4.0),
+        'ragdoll_limb_swing_degrees': (float, 30.0, 125.0),
+        'ragdoll_drag_decay_ms': (int, 25, 250),
+        'ragdoll_drag_deadzone_px': (float, 0.0, 8.0),
+        'pet_throw_window_ms': (int, 30, 200),
+        'pet_throw_idle_ms': (int, 30, 300),
+        'pet_throw_min_speed': (float, 0.0, 500.0),
+        'ragdoll_blend_out_ms': (int, 80, 1000),
         'ragdoll_live_antialias': (int, 1, 2),
         'ragdoll_frame_budget_ms': (float, 16.0, 100.0),
         'ragdoll_slow_frame_limit': (int, 2, 16),
@@ -122,12 +174,14 @@ def load_spine_settings(news_dir):
             result[k] = DEFAULT_SETTINGS[k]
     result['preload_enabled'] = result['preload_enabled'] is not False
     result['disk_frame_cache'] = result['disk_frame_cache'] is not False
-    for key in ('pet_enabled', 'allow_drag', 'autonomous_walk', 'ragdoll_enabled', 'ragdoll_landing_enabled', 'ragdoll_auto_fallback'):
+    for key in ('pet_enabled', 'allow_drag', 'autonomous_walk', 'ragdoll_enabled', 'ragdoll_landing_enabled', 'ragdoll_auto_fallback', 'ragdoll_vector_solver'):
         result[key] = result[key] is not False
     if not isinstance(result['flip_horizontal'], bool):
         result['flip_horizontal'] = DEFAULT_SETTINGS['flip_horizontal']
     if result['pet_move_native_facing'] not in ('left', 'right'):
         result['pet_move_native_facing'] = 'left'
+    if result['ragdoll_renderer'] not in ('gpu','cpu'):
+        result['ragdoll_renderer'] = 'gpu'
     if not isinstance(result['ragdoll_base_animation'], str) or len(result['ragdoll_base_animation'])>100:
         result['ragdoll_base_animation'] = 'Relax'
     return result

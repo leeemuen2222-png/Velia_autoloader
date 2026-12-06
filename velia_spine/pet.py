@@ -19,6 +19,8 @@ from .display import SpineNewsOverlay
 from .physics import PetPhysics, Platform
 from .settings import SPRITE_PIVOT, load_spine_settings
 from .live import LiveRagdoll
+from .motion import DragMotion
+from .grab import choose_grab_local
 
 
 class SpinePetOverlay(SpineNewsOverlay):
@@ -31,7 +33,18 @@ class SpinePetOverlay(SpineNewsOverlay):
         self._drag_start = None
         self._news_forwarding = False
         self._grab_shift = (0.0, 0.0)
+        self._grab_bone = None
+        self._grab_role = 'body'
+        self._grab_local = None
+        self._live_com = None
+        self._flight_com_reference = None
+        self._com_history = []
+        self._grab_pivot_offset = (0.0, 0.0)
+        self._grab_pending_shift = None
+        self._grab_pivot_active = False
+        self._last_mouse_world = None
         self._mouse_samples = []
+        self._drag_motion = None
         self._walking_target = None
         self._walking_platform = None
         self._walk_direction = 1
@@ -48,13 +61,18 @@ class SpinePetOverlay(SpineNewsOverlay):
         self._last_geometry = None
         self._glide = None
         self._live = None
+        self._ragdoll_restart_count = 0
+        self._ragdoll_last_restart = 0.0
         self._live_frame = None
         self._live_show = False
         self._live_last_update = 0.0
+        self._ragdoll_fade_started = None
         self._grab_last_velocity = (0.0, 0.0)
         self._grab_last_time = time.monotonic()
         self._ragdoll_acceleration = (0.0, 0.0)
         self._landed_at = 0.0
+        self._ragdoll_settle_until = 0.0
+        self._ragdoll_pending_impact = 0.0
         # Distinguish the first resting pose from every sit after movement.
         self._has_left_initial_seat = False
         super().__init__(home_host, news_widget, news_dir)
@@ -67,8 +85,10 @@ class SpinePetOverlay(SpineNewsOverlay):
         if self._pet_ready and self.settings['ragdoll_enabled']:
             model_root = self._news_dir / 'effects' / 'spinedisplay'
             self._live = LiveRagdoll(model_root,self.settings['model'],self.settings)
-            # Avoid starting heavy JIT/atlas rasterization while the home screen
-            # is idle. The baked sprite remains available during lazy startup.
+            # Warm on the worker while the initial Sit is visible. This removes
+            # GPU context creation/atlas parsing from the first grab. warm()
+            # only signals a condition; it never blocks the GUI thread.
+            self._live.warm()
         self._watcher = QFileSystemWatcher(self)
         preset = self._news_dir / 'effects' / 'presets.json'
         if preset.is_file():
@@ -91,7 +111,18 @@ class SpinePetOverlay(SpineNewsOverlay):
                      'pet_turn_weight', 'pet_sit_weight', 'pet_sit_duration_ms',
                      'pet_sit_offset_px', 'pet_initial_sit_offset_px', 'pet_move_native_facing',
                      'ragdoll_auto_fallback', 'ragdoll_frame_budget_ms',
-                     'ragdoll_slow_frame_limit', 'ragdoll_max_size_ratio'):
+                     'ragdoll_slow_frame_limit', 'ragdoll_max_size_ratio',
+                     'ragdoll_renderer', 'ragdoll_gravity_pull',
+                     'ragdoll_blend_out_ms', 'ragdoll_motion_sensitivity',
+                     'ragdoll_drag_decay_ms', 'ragdoll_limb_swing_degrees',
+                     'pet_throw_window_ms',
+                     'pet_throw_idle_ms', 'pet_throw_min_speed',
+                     'ragdoll_drag_deadzone_px', 'ragdoll_torque_response',
+                     'ragdoll_joint_mass_scale', 'ragdoll_contact_restitution',
+                     'ragdoll_contact_friction', 'ragdoll_physics_hz',
+                     'ragdoll_bone_blend_ms', 'ragdoll_grab_radius_px',
+                     'ragdoll_body_drag_gain', 'ragdoll_grabbed_limb_limit_degrees',
+                     'ragdoll_free_limb_limit_degrees', 'ragdoll_grabbed_joint_compliance'):
             self.settings[name] = fresh[name]
         self._walk_default_flip = bool(fresh['flip_horizontal'])
         if self._physics is not None and self._physics.state == 'walking':
@@ -107,7 +138,12 @@ class SpinePetOverlay(SpineNewsOverlay):
             self._watcher.addPath(path)
 
     def _news_rect_in_host(self):
-        point = self.news_widget.mapTo(self.parentWidget(), QPoint(0, 0))
+        host = self.parentWidget()
+        if host is None:
+            return QRectF()
+        # mapTo(parent) warns if Ctrl+R recreated the homepage and the
+        # banner is temporarily not a descendant of the overlay host.
+        point = host.mapFromGlobal(self.news_widget.mapToGlobal(QPoint(0, 0)))
         return QRectF(point.x(), point.y(), self.news_widget.width(), self.news_widget.height())
 
     def _initial_world_anchor(self):
@@ -182,11 +218,15 @@ class SpinePetOverlay(SpineNewsOverlay):
     def _position_sprite(self):
         if not self._physics:
             return
-        x = round(self._physics.x-self._anchor[0])
+        correction_x = correction_y = 0.
+        if self._physics.state == 'falling' and self._flight_com_reference is not None and self._live_com is not None:
+            correction_x = self._flight_com_reference[0]-self._live_com[0]
+            correction_y = self._flight_com_reference[1]-self._live_com[1]
+        x = round(self._physics.x-self._anchor[0]+correction_x)
         # Only the sprite visual position changes; collision/platform y stays unchanged.
         sit_lift = (self.settings['pet_initial_sit_offset_px']
                     if not self._has_left_initial_seat else self.settings['pet_sit_offset_px']) if self._physics.state == 'seated' else 0
-        y = round(self._physics.y-self._anchor[1] + sit_lift)
+        y = round(self._physics.y-self._anchor[1] + sit_lift + correction_y)
         geom = (x, y, 900, 1050)
         if self._last_geometry != geom:
             self.setGeometry(*geom)
@@ -324,14 +364,19 @@ class SpinePetOverlay(SpineNewsOverlay):
                 self._glide=None;self._last_wander=now
         if p.state == 'falling':
             p.foot_offset = self._current_foot_offset()
+            landing_speed = max(0.0, p.vy + p.gravity * dt)
             landed = p.step(dt, self._platforms)
             if landed is not None:
+                self._flight_com_reference = None
                 self._set_motion(self._stand_animation())
                 self._walking_target = None
                 self._walking_platform = None
                 self._seat_until = None
                 self._last_wander = now
                 self._landed_at = now
+                if self._live is not None and self.settings['ragdoll_landing_enabled']:
+                    self._ragdoll_settle_until = now + (self.settings['ragdoll_landing_duration_ms'] + self.settings['ragdoll_bone_blend_ms'])/1000.0
+                    self._ragdoll_pending_impact = landing_speed
             self._position_sprite()
         elif p.state == 'walking':
             platform = self._walking_platform
@@ -380,23 +425,74 @@ class SpinePetOverlay(SpineNewsOverlay):
             self._set_motion(self._stand_animation())
         elif p.state == 'dragging':
             self._set_motion(self._stand_animation())
+        # Pointer updates are event-driven, but physics is continuous. Decay
+        # stale input EVERY timer tick even when the mouse remains held still.
+        if p.state == 'dragging' and self._drag_motion is not None:
+            self._ragdoll_acceleration = self._drag_motion.tick(now)
+        elif p.state != 'dragging':
+            self._ragdoll_acceleration = (0., 0.)
+        # A transient worker exception must not permanently disable the
+        # desktop pet. Limit restarts to avoid an infinite crash loop.
+        if (self._live is not None and self._live.degraded
+                and self._ragdoll_restart_count < 2
+                and now - self._ragdoll_last_restart > 5.0):
+            self._ragdoll_restart_count += 1
+            self._ragdoll_last_restart = now
+            self._live.stop()
+            model_root = self._news_dir / 'effects' / 'spinedisplay'
+            self._live = LiveRagdoll(model_root, self.settings['model'], self.settings)
+            self._live.warm()
         # Physics rendering runs separately: never block this 60 Hz Qt timer.
         if self._live is not None:
             active = p.state in ('dragging','falling')
-            if active and not self._live.degraded:
-                accel = self._ragdoll_acceleration if p.state=='dragging' else (0.,self.settings['pet_gravity'])
-                self._live.submit(True, accel)
+            settling = (not active and now < self._ragdoll_settle_until
+                        and self.settings['ragdoll_landing_enabled'])
+            if (active or settling) and not self._live.degraded:
+                self._ragdoll_fade_started = None
+                accel = (self._ragdoll_acceleration if p.state == 'dragging'
+                         else (0., self.settings['pet_gravity']) if active else (0., 0.))
+                impact = self._ragdoll_pending_impact if settling else 0.
+                self._ragdoll_pending_impact = 0.0
+                self._live.submit(active, accel, settling=settling, impact=impact,
+                                  mirrored=bool(self.settings['flip_horizontal']),
+                                  target_animation=self._animation,
+                                  grab_bone=self._grab_bone if p.state == 'dragging' else None,
+                                  grab_role=self._grab_role,
+                                  grab_held=p.state == 'dragging' and bool(self._grab_bone),
+                                  grab_local=self._grab_local, scene_scale=self._scene_scale)
                 newest = self._live.fetch()
-                if (newest is None and self._live_show
-                        and now - self._live_last_update > .18):
-                    self._live_show = False
-                    self._live_frame = None
-                    self._apply_silhouette_mask()
-                    self.update()
+                # Do NOT hide the last completed physical pose when the GPU
+                # needs >180ms to initialize or briefly misses a frame. The
+                # next valid frame replaces it; the pointer remains responsive.
                 if newest is not None:
-                    data, (px,py,w,h) = newest
-                    frame = QImage(data,w,h,QImage.Format_RGBA8888).copy()
+                    data, (px,py,w,h), premul, live_pin, live_com = newest
+                    fmt = (QImage.Format_RGBA8888_Premultiplied if premul
+                           else QImage.Format_RGBA8888)
+                    frame = QImage(data,w,h,fmt).copy()
                     if not frame.isNull():
+                        if (p.state == 'dragging' and self._grab_bone is not None
+                                and live_pin is not None and self._last_mouse_world is not None):
+                            # Correct world-space point constraint: do not
+                            # switch the sprite's raster pivot to the held bone.
+                            # Re-evaluate the *current deformed pin* each frame
+                            # to keep a grabbed hand/foot fixed to the cursor.
+                            px_model, py_model = live_pin
+                            scale = self._scene_scale
+                            flip = bool(self.settings['flip_horizontal'])
+                            self._grab_shift = ((px_model if flip else -px_model)*scale,
+                                                -py_model*scale)
+                            self._grab_pivot_active = True
+                            self._physics.drag_to(
+                                self._last_mouse_world[0]+self._grab_shift[0],
+                                self._last_mouse_world[1]+self._grab_shift[1])
+                            self._position_sprite()
+                        if live_com is not None:
+                            self._live_com = ((-live_com[0] if self.settings['flip_horizontal'] else live_com[0])*self._scene_scale,
+                                              live_com[1]*self._scene_scale)
+                            if p.state == 'dragging':
+                                mouse = self._last_mouse_world or (p.x,p.y)
+                                self._com_history.append((now,p.x+self._live_com[0]-mouse[0],p.y+self._live_com[1]-mouse[1]))
+                                self._com_history = self._com_history[-8:]
                         self._live_frame = (frame,px,py)
                         self._live_show = True
                         self._live_last_update = now
@@ -405,12 +501,20 @@ class SpinePetOverlay(SpineNewsOverlay):
                             self.clearMask()
                         self.update()
             else:
+                self._ragdoll_pending_impact = 0.0
                 if not self._live.degraded:
                     self._live.submit(False)
-                if self._live_show:
-                    self._live_show = False
-                    self._live_frame = None
-                    self._apply_silhouette_mask()
+                if self._live_show and self._live_frame is not None:
+                    # Preserve the last *physical* frame. Its opacity fades
+                    # over the baked sprite rather than abruptly changing pose.
+                    if self._ragdoll_fade_started is None:
+                        self._ragdoll_fade_started = now
+                    elapsed = (now - self._ragdoll_fade_started) * 1000.0
+                    if elapsed >= self.settings['ragdoll_blend_out_ms']:
+                        self._live_show = False
+                        self._live_frame = None
+                        self._ragdoll_fade_started = None
+                        self._apply_silhouette_mask()
                     self.update()
         # Base player handles animation time, sprite bank and painting only.
         # Prevent its return timer from overriding physical states.
@@ -466,6 +570,9 @@ class SpinePetOverlay(SpineNewsOverlay):
         self._action_return = None
         self._live_show = False
         self._live_frame = None
+        self._ragdoll_fade_started = None
+        self._ragdoll_settle_until = 0.0
+        self._ragdoll_pending_impact = 0.0
         self._set_motion(self.settings['sit_animation'])
         self._apply_facing_flip(self._walk_default_flip)
         self._position_sprite()
@@ -496,7 +603,14 @@ class SpinePetOverlay(SpineNewsOverlay):
         now=time.monotonic()
         world=self._event_world(event)
         self._drag_start=(world.x(), world.y(), now)
+        self._drag_start_local=(local.x(), local.y())
         self._grab_shift=(self._physics.x-world.x(), self._physics.y-world.y())
+        self._grab_bone = None
+        self._grab_role = 'body'
+        self._grab_pivot_offset = (0.0, 0.0)
+        self._grab_pending_shift = None
+        self._grab_pivot_active = False
+        self._last_mouse_world = (world.x(), world.y())
         self._mouse_samples=[(now, world.x(), world.y())]
         self.setCursor(Qt.ClosedHandCursor)
         event.accept()
@@ -506,6 +620,7 @@ class SpinePetOverlay(SpineNewsOverlay):
             return SpineNewsOverlay.mouseMoveEvent(self,event)
         if self._drag_start is not None and (event.buttons() & Qt.LeftButton):
             world=self._event_world(event)
+            self._last_mouse_world = (world.x(), world.y())
             dx=world.x()-self._drag_start[0]
             dy=world.y()-self._drag_start[1]
             threshold=self.settings['pet_drag_threshold_px']
@@ -513,29 +628,62 @@ class SpinePetOverlay(SpineNewsOverlay):
                 if self._physics.state!='dragging':
                     self._has_left_initial_seat = True
                     self._physics.pick_up()
+                    self._flight_com_reference = None
+                    self._live_com = None
+                    self._com_history.clear()
                     self._walking_target = None
                     self._walking_platform = None
                     self._seat_until = None
+                    self._ragdoll_settle_until = 0.0
+                    self._ragdoll_fade_started = None
+                    self._ragdoll_pending_impact = 0.0
                     self._grab_last_velocity = (0.0,0.0)
                     self._grab_last_time = time.monotonic()
+                    # Choose the closest prewarmed Spine joint to the actual
+                    # mouse press. A foot/hand is a real mouse-joint anchor;
+                    # misses continue to use the calibrated body pivot.
+                    if self._live is not None:
+                        cx = self._drag_start_local[0] - self._anchor[0]
+                        cy = self._drag_start_local[1] - self._anchor[1]
+                        bone, role, offset, local = choose_grab_local(
+                            self._live.grab_landmarks(self._animation), (cx,cy),
+                            self._scene_scale, bool(self.settings['flip_horizontal']),
+                            radius=self.settings.get('ragdoll_grab_radius_px',32.))
+                        self._grab_bone, self._grab_role = bone, role
+                        self._grab_local = local
+                        self._grab_pivot_offset = offset
+                        if bone is not None:
+                            # Wait for the *first valid live frame* before
+                            # moving the sprite's pivot to this joint. Moving
+                            # the baked image first would create a visible pop.
+                            self._grab_pending_shift = (offset[0]-cx, offset[1]-cy)
+                    self._live_show = False
+                    self._live_frame = None
+                    self._drag_motion = DragMotion(
+                        sensitivity=self.settings['ragdoll_motion_sensitivity'],
+                        decay_ms=self.settings['ragdoll_drag_decay_ms'],
+                        throw_window_ms=self.settings['pet_throw_window_ms'],
+                        throw_idle_ms=self.settings['pet_throw_idle_ms'],
+                        throw_min_speed=self.settings['pet_throw_min_speed'],
+                        deadzone_px=self.settings['ragdoll_drag_deadzone_px'])
+                    # Use the original press coordinate for the first segment.
+                    self._drag_motion.reset(self._drag_start[2],
+                        self._drag_start[0], self._drag_start[1])
                 self._physics.drag_to(world.x()+self._grab_shift[0],
                                       world.y()+self._grab_shift[1])
                 self._position_sprite()
                 now=time.monotonic()
-                self._mouse_samples.append((now,world.x(),world.y()))
-                if len(self._mouse_samples)>1:
-                    a,b=self._mouse_samples[-2], self._mouse_samples[-1]
-                    span=max(.005,b[0]-a[0])
-                    vx=(b[1]-a[1])/span
-                    vy=(b[2]-a[2])/span
-                    elapsed=max(.012, now-self._grab_last_time)
-                    ax=(vx-self._grab_last_velocity[0])/elapsed
-                    ay=(vy-self._grab_last_velocity[1])/elapsed
-                    old=self._ragdoll_acceleration
-                    self._ragdoll_acceleration=(old[0]*.7+ax*.3,old[1]*.7+ay*.3)
-                    self._grab_last_velocity=(vx,vy)
-                    self._grab_last_time=now
-                self._mouse_samples=[v for v in self._mouse_samples if now-v[0]<=.16]
+                if self._drag_motion is not None:
+                    self._drag_motion.push(now, world.x(), world.y())
+                    self._ragdoll_acceleration = self._drag_motion.tick(now)
+                # Start physics on the very first drag event, not at the next
+                # frame-timer callback. Qt painting still uses async results.
+                if self._live is not None and not self._live.degraded:
+                    self._live.submit(True, self._ragdoll_acceleration,
+                                      mirrored=bool(self.settings['flip_horizontal']),
+                                      grab_bone=self._grab_bone,
+                                      grab_role=self._grab_role,
+                                      grab_held=bool(self._grab_bone), grab_local=self._grab_local, scene_scale=self._scene_scale)
                 self.update()
             event.accept(); return
         super().mouseMoveEvent(event)
@@ -546,20 +694,35 @@ class SpinePetOverlay(SpineNewsOverlay):
         if event.button()!=Qt.LeftButton or self._drag_start is None:
             event.ignore();return
         if self._physics.state=='dragging':
-            samples=self._mouse_samples
-            if len(samples)>1 and samples[-1][0]-samples[0][0]>.008:
-                dt=samples[-1][0]-samples[0][0]
-                vx=(samples[-1][1]-samples[0][1])/dt
-                vy=(samples[-1][2]-samples[0][2])/dt
-            else:
-                vx=vy=0.
+            now = time.monotonic()
+            world = self._event_world(event)
+            vx,vy = (self._drag_motion.release(now,world.x(),world.y())
+                     if self._drag_motion is not None else (0.,0.))
+            # The physics/world anchor is ALWAYS the torso reference point.
+            # No release-time pivot compensation: the previous implementation
+            # subtracted an offset twice, causing a release teleport.
+            self._flight_com_reference = self._live_com
+            # Estimate the actual system COM release velocity from rendered
+            # frames, including the tangential swing around the mouse joint.
+            if len(self._com_history)>=2 and now-self._com_history[-1][0] < .12:
+                t0,x0,y0=self._com_history[-2]; t1,x1,y1=self._com_history[-1]
+                if .004 < t1-t0 < .15:
+                    vx += (x1-x0)/(t1-t0)
+                    vy += (y1-y0)/(t1-t0)
             self._physics.release(vx,vy)
+            self._grab_bone = None
+            self._grab_role = 'body'
+            self._grab_pivot_offset = (0., 0.)
+            self._grab_pending_shift = None
+            self._grab_pivot_active = False
             self._ragdoll_acceleration = (0.,0.)
+            self._drag_motion = None
             self._platforms=self._collect_platforms()
         else:
             self._begin_interact()
         self._drag_start=None
         self._mouse_samples=[]
+        self._drag_motion = None
         self.setCursor(Qt.OpenHandCursor)
         event.accept()
 
@@ -580,7 +743,14 @@ class SpinePetOverlay(SpineNewsOverlay):
                     now=time.monotonic()
                     world=self.parentWidget().mapFromGlobal(event.globalPosition().toPoint())
                     self._drag_start=(world.x(),world.y(),now)
+                    self._drag_start_local=(local.x(),local.y())
                     self._grab_shift=(self._physics.x-world.x(),self._physics.y-world.y())
+                    self._grab_bone = None
+                    self._grab_role = 'body'
+                    self._grab_pivot_offset = (0., 0.)
+                    self._grab_pending_shift = None
+                    self._grab_pivot_active = False
+                    self._last_mouse_world = (world.x(),world.y())
                     self._mouse_samples=[(now,world.x(),world.y())]
                     self._news_forwarding=True
                     return True
@@ -598,19 +768,29 @@ class SpinePetOverlay(SpineNewsOverlay):
 
     def paintEvent(self, event):
         if self._live_show and self._live_frame is not None:
-            image, x0, y0 = self._live_frame
-            s = self._scene_scale
-            ax,ay = self._anchor
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            painter.setRenderHint(QPainter.Antialiasing, True)
-            if self.settings['flip_horizontal']:
-                painter.translate(2*ax,0)
-                painter.scale(-1,1)
-            from PySide6.QtCore import QRectF
-            painter.drawImage(QRectF(ax+(x0-SPRITE_PIVOT[0])*s,
-                ay+(y0-SPRITE_PIVOT[1])*s,image.width()*s,image.height()*s),image)
-            painter.end()
+            # In the recovery phase, draw the baked animation beneath the
+            # last physical frame, then smoothly lower its alpha to zero.
+            fading = self._ragdoll_fade_started is not None
+            opacity = 1.0
+            if fading:
+                duration = max(1., float(self.settings['ragdoll_blend_out_ms'])) / 1000.
+                t = min(1., max(0., (time.monotonic()-self._ragdoll_fade_started)/duration))
+                opacity = 1. - t*t*(3.-2.*t)
+                super().paintEvent(event)
+            if opacity > 0.:
+                image, x0, y0 = self._live_frame
+                s = self._scene_scale
+                ax,ay = self._anchor
+                painter = QPainter(self)
+                painter.setOpacity(opacity)
+                painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                painter.setRenderHint(QPainter.Antialiasing, True)
+                if self.settings['flip_horizontal']:
+                    painter.translate(2*ax,0)
+                    painter.scale(-1,1)
+                painter.drawImage(QRectF(ax+(x0-SPRITE_PIVOT[0])*s,
+                    ay+(y0-SPRITE_PIVOT[1])*s,image.width()*s,image.height()*s),image)
+                painter.end()
             return
         super().paintEvent(event)
 

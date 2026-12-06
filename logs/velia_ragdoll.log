@@ -1,0 +1,120 @@
+2026-12-06 03:52:09,028 INFO V52 live ragdoll thread started; requested backend=gpu
+2026-12-06 03:52:14,969 ERROR GPU initialization failed; switching to asynchronous CPU ragdoll
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\gpu.py", line 68, in __init__
+    import moderngl
+ModuleNotFoundError: No module named 'moderngl'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 124, in _run
+    gpu = GPUSpineSkinner(renderer)
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\gpu.py", line 70, in __init__
+    raise RuntimeError('GPU Spine requires: python -m pip install moderngl glcontext') from exc
+RuntimeError: GPU Spine requires: python -m pip install moderngl glcontext
+2026-12-06 03:52:14,971 INFO Live ragdoll rendering on CPU worker thread (1x)
+2026-12-06 03:57:12,614 INFO V52 live ragdoll thread started; requested backend=gpu
+2026-12-06 03:57:21,338 INFO GPU Spine skinner initialized
+2026-12-06 04:03:00,532 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:03:09,786 INFO GPU Spine skinner initialized
+2026-12-06 04:07:06,839 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:07:12,735 INFO GPU Spine skinner initialized
+2026-12-06 04:09:46,630 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:09:55,644 INFO GPU Spine skinner initialized
+2026-12-06 04:14:50,783 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:14:57,756 INFO GPU Spine skinner initialized
+2026-12-06 04:15:13,928 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:15:16,641 INFO GPU Spine skinner initialized
+2026-12-06 04:27:19,609 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:27:21,129 INFO GPU Spine skinner initialized
+2026-12-06 04:27:21,145 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:27:21,145 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:32:00,867 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:32:02,431 INFO GPU Spine skinner initialized
+2026-12-06 04:32:02,449 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:32:02,449 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:32:24,875 ERROR Both GPU and CPU Ragdoll paths failed
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 242, in _run
+    rig.settle_blend(1.0-math.exp(-5.0*dt/transition_s) if blend<1.0 else 1.0)
+                         ^^^^
+NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget to import 'math'?
+2026-12-06 04:55:21,929 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:55:23,505 INFO GPU Spine skinner initialized
+2026-12-06 04:55:23,519 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:55:23,519 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:55:50,391 ERROR Both GPU and CPU Ragdoll paths failed
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 242, in _run
+    rig.settle_blend(1.0-math.exp(-5.0*dt/transition_s) if blend<1.0 else 1.0)
+                         ^^^^
+NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget to import 'math'?
+2026-12-06 04:55:59,686 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:56:01,196 INFO GPU Spine skinner initialized
+2026-12-06 04:56:01,211 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:56:01,211 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:56:06,891 ERROR Both GPU and CPU Ragdoll paths failed
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 242, in _run
+    rig.settle_blend(1.0-math.exp(-5.0*dt/transition_s) if blend<1.0 else 1.0)
+                         ^^^^
+NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget to import 'math'?
+2026-12-06 04:56:24,645 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:56:26,161 INFO GPU Spine skinner initialized
+2026-12-06 04:56:26,174 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:56:26,175 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:56:27,725 ERROR Both GPU and CPU Ragdoll paths failed
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 242, in _run
+    rig.settle_blend(1.0-math.exp(-5.0*dt/transition_s) if blend<1.0 else 1.0)
+                         ^^^^
+NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget to import 'math'?
+2026-12-06 04:56:56,661 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 04:56:58,201 INFO GPU Spine skinner initialized
+2026-12-06 04:56:58,215 INFO GPU ragdoll first draw primed successfully
+2026-12-06 04:56:58,215 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 04:57:12,453 ERROR Both GPU and CPU Ragdoll paths failed
+Traceback (most recent call last):
+  File "C:\Users\Se7eN\Documents\GitHub\Velia_new_development\velia_spine\live.py", line 242, in _run
+    rig.settle_blend(1.0-math.exp(-5.0*dt/transition_s) if blend<1.0 else 1.0)
+                         ^^^^
+NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget to import 'math'?
+2026-12-06 05:05:02,248 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:05:03,779 INFO GPU Spine skinner initialized
+2026-12-06 05:05:03,793 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:05:03,794 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 05:10:07,501 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:10:09,166 INFO GPU Spine skinner initialized
+2026-12-06 05:10:09,181 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:10:09,182 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 05:20:34,452 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:20:36,102 INFO V61 vector chains=True; constraint passes=7; model bones=196
+2026-12-06 05:20:36,323 INFO GPU Spine skinner initialized
+2026-12-06 05:20:36,340 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:20:36,341 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 05:28:11,912 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:28:13,309 INFO V61 vector chains=True; constraint passes=7; model bones=196
+2026-12-06 05:28:13,439 INFO GPU Spine skinner initialized
+2026-12-06 05:28:13,450 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:28:13,450 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 05:28:22,544 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:28:24,037 INFO V61 vector chains=True; constraint passes=7; model bones=196
+2026-12-06 05:28:24,165 INFO GPU Spine skinner initialized
+2026-12-06 05:28:24,176 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:28:24,177 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 05:49:15,900 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 05:49:17,314 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-06 05:49:17,434 INFO GPU Spine skinner initialized
+2026-12-06 05:49:17,444 INFO GPU ragdoll first draw primed successfully
+2026-12-06 05:49:17,445 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 10:14:49,259 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 10:14:50,708 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-06 10:14:50,829 INFO GPU Spine skinner initialized
+2026-12-06 10:14:50,840 INFO GPU ragdoll first draw primed successfully
+2026-12-06 10:14:50,841 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-06 10:23:27,742 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-06 10:23:29,148 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-06 10:23:29,273 INFO GPU Spine skinner initialized
+2026-12-06 10:23:29,285 INFO GPU ragdoll first draw primed successfully
+2026-12-06 10:23:29,285 INFO Ragdoll renderer prewarm completed; backend=gpu

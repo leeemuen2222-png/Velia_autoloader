@@ -1,0 +1,49 @@
+[2026-12-06 03:56:53] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 03:56:53] Missing: moderngl, glcontext, numba
+[2026-12-06 03:56:53] Installing moderngl with C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 03:56:57] pip completed for moderngl
+[2026-12-06 03:56:57] Available: moderngl
+[2026-12-06 03:56:57] Installing glcontext with C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 03:56:58] pip completed for glcontext
+[2026-12-06 03:56:58] Available: glcontext
+[2026-12-06 03:56:58] Installing numba with C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 03:57:10] pip completed for numba
+[2026-12-06 03:57:11] Available: numba
+[2026-12-06 04:02:59] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:02:59] All prerequisites are available; no installation needed
+[2026-12-06 04:07:05] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:07:05] All prerequisites are available; no installation needed
+[2026-12-06 04:09:45] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:09:45] All prerequisites are available; no installation needed
+[2026-12-06 04:14:49] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:14:50] All prerequisites are available; no installation needed
+[2026-12-06 04:15:12] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:15:13] All prerequisites are available; no installation needed
+[2026-12-06 04:27:18] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:27:18] All prerequisites are available; no installation needed
+[2026-12-06 04:31:59] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:32:00] All prerequisites are available; no installation needed
+[2026-12-06 04:55:20] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:55:21] All prerequisites are available; no installation needed
+[2026-12-06 04:55:58] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:55:58] All prerequisites are available; no installation needed
+[2026-12-06 04:56:23] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:56:23] All prerequisites are available; no installation needed
+[2026-12-06 04:56:55] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 04:56:55] All prerequisites are available; no installation needed
+[2026-12-06 05:05:01] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:05:01] All prerequisites are available; no installation needed
+[2026-12-06 05:10:06] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:10:06] All prerequisites are available; no installation needed
+[2026-12-06 05:20:32] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:20:33] All prerequisites are available; no installation needed
+[2026-12-06 05:28:10] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:28:11] All prerequisites are available; no installation needed
+[2026-12-06 05:28:21] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:28:21] All prerequisites are available; no installation needed
+[2026-12-06 05:49:14] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 05:49:15] All prerequisites are available; no installation needed
+[2026-12-06 10:14:47] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 10:14:48] All prerequisites are available; no installation needed
+[2026-12-06 10:23:26] Velia dependency check: Python 3.14.0 at C:\Users\Se7eN\AppData\Local\Programs\Python\Python314\python.exe
+[2026-12-06 10:23:26] All prerequisites are available; no installation needed
