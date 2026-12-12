@@ -95,7 +95,7 @@ class GPUSpineSkinner:
         self.program['u_image'].value = 2
         self.program['u_size'].value = (SPRITE_WIDTH, SPRITE_HEIGHT)
         self.program['u_origin'].value = self.current_origin
-        self.program['u_scale'].value = SPRITE_UNIT_SCALE
+        self.program['u_scale'].value = renderer.unit_scale
         for path, source in renderer.textures.items():
             rgba = np.asarray(source, dtype=np.uint8)
             if rgba.ndim != 3 or rgba.shape[2] != 4:

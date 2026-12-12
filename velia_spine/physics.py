@@ -106,8 +106,16 @@ class BoneSpringRig:
                  free_limb_limit_degrees=105., grabbed_joint_compliance=0.55,
                  vector_gravity_gain=1.0, vector_mouse_gain=1.0,
                  vector_root_damping=2.8, vector_solver=True,
-                 vector_constraint_iterations=7, vector_velocity_damping=4.):
-        self.bones = bones
+                 vector_constraint_iterations=7, vector_velocity_damping=4.,
+                 bone_roles=None, model_unit_factor=1.0, seat_index=0):
+        from .compatibility import resolve_roles, canonical_bones
+        self.bone_roles = resolve_roles(bones) if bone_roles is None else dict(bone_roles)
+        self.model_unit_factor = max(1e-4, float(model_unit_factor))
+        self.seat_index = int(seat_index) if seat_index is not None else 0
+        self.original_names = [b.name for b in bones]
+        self.legacy_roles = all(self.bone_roles.get(n)==n for n in ('F_Hip','F_Breast','F_Head','F_Arm_R','F_Arm_L','F_Forearm_R','F_Forearm_L','F_Leg_R','F_Leg_L','F_Calf_R','F_Calf_L'))
+        self.actual_to_role = {n:r for r,n in self.bone_roles.items()}
+        self.bones = bones = canonical_bones(bones,self.bone_roles)
         self.vector_gravity_gain = max(.1, min(2., float(vector_gravity_gain)))
         self.vector_mouse_gain = max(.1, min(2., float(vector_mouse_gain)))
         self.vector_root_damping = max(.5, min(10., float(vector_root_damping)))
@@ -118,22 +126,26 @@ class BoneSpringRig:
         for i, p in enumerate(self.parents):
             if p >= 0:
                 self.children[p].append(i)
-        # Spine's shoe controls are NOT children of the calf. The model's
-        # F_Shoes_[RL] bones are parented to Front, while their mesh vertices
-        # are influenced by both shoe and calf bones. Treat them as followers
-        # of the calf's final world-space rigid transform to avoid seams.
-        # This is model-topology detection, not a second physics simulation.
+        # Some Spine rigs store a distal marker under a shared parent
+        # instead of the lower limb. For known shoe controls, or a reliably
+        # named distal bone whose parent is an ancestor of its driver, carry
+        # the rigid delta to the marker exactly once. Preserve native order.
         self.followers = {}
-        for side in ('R', 'L'):
-            calf = self.ids.get('F_Calf_' + side)
-            shoe = self.ids.get('F_Shoes_' + side)
-            if calf is not None and shoe is not None:
-                # Do not double transform a bone already beneath its driver.
-                ancestor = self.parents[shoe]
-                while ancestor >= 0 and ancestor != calf:
-                    ancestor = self.parents[ancestor]
-                if ancestor != calf:
-                    self.followers[shoe] = calf
+        def ancestor_of(a,b):
+            while b>=0:
+                if b==a:return True
+                b=self.parents[b]
+            return False
+        for side in ('R','L'):
+            for lower,tip in (('F_Calf','F_Shoes'),('F_Forearm','F_Hand')):
+                driver=self.ids.get(lower+'_'+side); end=self.ids.get(tip+'_'+side)
+                if driver is None or end is None or driver>=end or ancestor_of(driver,end):
+                    continue
+                shared_parent=self.parents[end]>=0 and ancestor_of(self.parents[end],driver)
+                known_shoe=(tip=='F_Shoes' and self.bone_roles.get(tip+'_'+side)==tip+'_'+side
+                            and self.bone_roles.get(lower+'_'+side)==lower+'_'+side)
+                if shared_parent or known_shoe:
+                    self.followers[end]=driver
         self.groups = {name: [self.ids[n] for n in names if n in self.ids]
                        for name, names in self.DEFAULT_GROUPS.items()}
         self.dynamic = set(i for group in self.groups.values() for i in group)
@@ -208,6 +220,7 @@ class BoneSpringRig:
 
     def set_grab(self, bone_name, role='body', held=True, local_point=None):
         """Attach an articulated body to a mouse pin without copying textures."""
+        bone_name = self.actual_to_role.get(bone_name,bone_name)
         if bone_name not in self.ids or role not in ('hand', 'foot', 'body'):
             bone_name, role = None, 'body'
         if bone_name != self.grab_bone and held and not self.grab_held:
@@ -223,7 +236,7 @@ class BoneSpringRig:
     def pin_point(self, matrices):
         i = self.ids[self.grab_bone]
         m = matrices[i]
-        x,y = self.grab_local if self.grab_local is not None else (max(0.,min(100.,float(self.bones[i].length or 0.)))*self.grab_fraction,0.)
+        x,y = self.grab_local if self.grab_local is not None else (max(0.,min(100.*self.model_unit_factor,float(self.bones[i].length or 0.)))*self.grab_fraction,0.)
         return Vec2(m[4]+m[0]*x+m[1]*y,m[5]+m[2]*x+m[3]*y)
 
     def release_grab(self):

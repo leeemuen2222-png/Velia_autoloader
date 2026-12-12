@@ -118,3 +118,13 @@ NameError: name 'math' is not defined. Did you mean: 'Path'? Or did you forget t
 2026-12-06 10:23:29,273 INFO GPU Spine skinner initialized
 2026-12-06 10:23:29,285 INFO GPU ragdoll first draw primed successfully
 2026-12-06 10:23:29,285 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-12 10:54:24,069 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-12 10:54:25,661 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-12 10:54:25,828 INFO GPU Spine skinner initialized
+2026-12-12 10:54:25,843 INFO GPU ragdoll first draw primed successfully
+2026-12-12 10:54:25,843 INFO Ragdoll renderer prewarm completed; backend=gpu
+2026-12-12 10:54:36,677 INFO V54 live ragdoll thread started; requested backend=gpu
+2026-12-12 10:54:38,577 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-12 10:54:38,776 INFO GPU Spine skinner initialized
+2026-12-12 10:54:38,790 INFO GPU ragdoll first draw primed successfully
+2026-12-12 10:54:38,790 INFO Ragdoll renderer prewarm completed; backend=gpu

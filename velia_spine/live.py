@@ -51,7 +51,7 @@ class LiveRagdoll:
 
     def grab_landmarks(self, animation):
         with self._lock:
-            points = self._landmarks.get(animation) or self._landmarks.get('Relax') or []
+            points = self._landmarks.get(animation) or self._landmarks.get(self.settings.get('ragdoll_base_animation')) or next(iter(self._landmarks.values()), [])
             return list(points)
 
     def grab_angle(self):
@@ -150,18 +150,6 @@ class LiveRagdoll:
                     renderer = SpineSpriteRenderer(self.root, self.name,
                         dict(self.settings, disk_frame_cache=False, antialias_samples=1))
                     renderer.load()
-                    # Cache bone pick locations for the GUI; all expensive
-                    # Spine pose evaluation remains off the Qt thread.
-                    from .grab import landmarks_from_pose
-                    landmarks = {}
-                    for candidate in ('Sit', 'Relax', 'Move'):
-                        if candidate not in renderer.available:
-                            continue
-                        mats = renderer.model.frame(candidate, 0., gpu=True)[0]
-                        landmarks[candidate] = landmarks_from_pose(
-                            renderer.model.bones, mats, renderer.seat_index)
-                    with self._lock:
-                        self._landmarks = landmarks
                     original_seat_index = renderer.seat_index
                     rig = BoneSpringRig(renderer.model.bones,
                         strength=self.settings.get('ragdoll_strength', .8),
@@ -182,7 +170,18 @@ class LiveRagdoll:
                         vector_root_damping=self.settings.get('ragdoll_vector_root_damping', 2.8),
                         vector_solver=self.settings.get('ragdoll_vector_solver', True),
                         vector_constraint_iterations=self.settings.get('ragdoll_vector_constraint_iterations', 7),
-                        vector_velocity_damping=self.settings.get('ragdoll_vector_velocity_damping', 4.))
+                        vector_velocity_damping=self.settings.get('ragdoll_vector_velocity_damping', 4.),
+                        bone_roles=renderer.bone_roles, model_unit_factor=1.5/renderer.unit_scale,
+                        seat_index=renderer.seat_index)
+                    from .grab import landmarks_from_pose
+                    landmarks = {}
+                    for candidate in dict.fromkeys(renderer.settings[k] for k in
+                            ('animation','sit_animation','standing_animation','walking_animation','click_animation','ragdoll_base_animation')):
+                        mats = renderer.model.frame(candidate, 0., gpu=True)[0]
+                        landmarks[candidate] = landmarks_from_pose(
+                            rig.bones, mats, renderer.seat_index, unit_scale=renderer.unit_scale)
+                    with self._lock:
+                        self._landmarks = landmarks
                     logger.info('V63 coupled articulated solver=%s; constraint passes=%s; model bones=%s',
                                 rig.vector_solver_enabled,
                                 self.settings.get('ragdoll_vector_constraint_iterations', 7),
@@ -211,7 +210,7 @@ class LiveRagdoll:
                         # otherwise still stall the first physical frame.
                         if gpu is not None:
                             try:
-                                anim = self.settings.get('ragdoll_base_animation', 'Relax')
+                                anim = renderer.settings['ragdoll_base_animation']
                                 if anim not in renderer.available:
                                     anim = renderer.available[0]
                                 warm_pixels = gpu.render(anim, 0.0, rig)
@@ -244,9 +243,9 @@ class LiveRagdoll:
                     settled_since = None
                 dt = min(.16, max(.001, now-last))
                 last = now
-                anim = self.settings.get('ragdoll_base_animation','Relax')
+                anim = renderer.settings['ragdoll_base_animation']
                 if anim not in renderer.available:
-                    anim = self.settings.get('standing_animation','Relax')
+                    anim = renderer.settings['standing_animation']
                 if anim not in renderer.available:
                     anim = renderer.available[0]
                 duration = max(.1, float(renderer.model.animations[anim].get('duration',1.) or 1.))
@@ -264,7 +263,7 @@ class LiveRagdoll:
                 if impact and state[2]:
                     rig.landing_impulse(impact,
                         strength=self.settings.get('ragdoll_landing_impact',0.55),
-                        base_matrices=base, screen_units=1.5*state[8])
+                        base_matrices=base, screen_units=renderer.unit_scale*state[8])
                 # Fixed-timestep angular dynamics, independent of GPU render
                 # throughput. Bound catch-up to prevent a spiral of death.
                 hz = max(60, min(240, int(self.settings.get('ragdoll_physics_hz', 120))))
@@ -277,7 +276,7 @@ class LiveRagdoll:
                                 gravity=self.settings.get('pet_gravity', 1650.),
                                 torque_response=self.settings.get('ragdoll_torque_response',1.0),
                                 freefall=state[0] and not state[6] and abs(state[1][1] - self.settings.get('pet_gravity', 1650.)) < 1e-5,
-                                screen_units=1.5*state[8])
+                                screen_units=renderer.unit_scale*state[8])
                     accumulator -= quantum
                 with self._lock:
                     self._root_angle = rig.root_angle
@@ -352,17 +351,16 @@ class LiveRagdoll:
                     # uses it to place the image so the selected hand/foot
                     # stays exactly under the pointer as the body rotates.
                     pin_offset = com_offset = None
-                    from .frames import SPRITE_UNIT_SCALE
                     deform = rig.modified_matrices(pose_override if pose_override is not None else base)
                     pivot = deform[original_seat_index][4:6] if original_seat_index is not None else (0.,0.)
                     if rig.grab_held and rig.grab_bone in rig.ids:
                         point = rig.pin_point(deform)
-                        pin_offset = ((point.x-pivot[0])*SPRITE_UNIT_SCALE,
-                                      -(point.y-pivot[1])*SPRITE_UNIT_SCALE)
+                        pin_offset = ((point.x-pivot[0])*renderer.unit_scale,
+                                      -(point.y-pivot[1])*renderer.unit_scale)
                     if rig.articulated is not None:
                         point = rig.articulated.com(deform)
-                        com_offset = ((point.x-pivot[0])*SPRITE_UNIT_SCALE,
-                                      -(point.y-pivot[1])*SPRITE_UNIT_SCALE)
+                        com_offset = ((point.x-pivot[0])*renderer.unit_scale,
+                                      -(point.y-pivot[1])*renderer.unit_scale)
                     with self._lock:
                         if self._mode_epoch == epoch and not self._stop.is_set():
                             self._sequence += 1

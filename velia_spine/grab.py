@@ -26,13 +26,16 @@ def landmarks_from_pose(bones, matrices, seat_index, unit_scale=1.5):
     px, py = matrices[seat_index][4:6]
     names = {b.name: (i, b) for i, b in enumerate(bones)}
     points = []
-    for name, role in CANDIDATES:
+    candidates = list(CANDIDATES)
+    if not any(name in names for name,role in candidates if role=='body'):
+        candidates.append((bones[seat_index].name,'body'))
+    for name, role in candidates:
         hit = names.get(name)
         if hit is None:
             continue
         i, bone = hit
         m = matrices[i]
-        length = max(0., min(100., float(getattr(bone, 'length', 0.) or 0.)))
+        length = max(0., min(150./max(.0001,unit_scale), float(getattr(bone, 'length', 0.) or 0.)))
         # Shoes often have zero-length bones; their root is the visible grip.
         fraction = (.18 if name.startswith('F_Hand_') else .65) if role == 'hand' else .35 if role == 'foot' else .45
         x = m[4] + m[0] * length * fraction

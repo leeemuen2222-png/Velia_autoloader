@@ -1,13 +1,13 @@
 """Lightweight Spine settings and cache identity; import without Pillow/NumPy/Numba."""
 from __future__ import annotations
-import json, math, re, hashlib
+import json, math, hashlib
 from pathlib import Path
 MAX_ATLAS_BYTES = 4 * 1024 * 1024
 SPRITE_PIVOT = (320.0, 370.0)
 SPRITE_BAKER_REVISION = 'v40-rotate-native-aa2'
 
 DEFAULT_SETTINGS = {
-    'enabled': True, 'model': 'build_char_4152_morphs',
+    'enabled': True, 'model': 'build_char_4152_morphs', 'bone_roles': {},
     'animation': 'Sit', 'click_animation': 'Interact',
     'sit_animation': 'Sit', 'seat_bone': 'F_Hip',
     'sit_on_border': True, 'scale': 0.85,
@@ -86,8 +86,15 @@ def load_spine_settings(news_dir):
     if not isinstance(values, dict):
         values = {}
     result = {**DEFAULT_SETTINGS, **{k: v for k, v in values.items() if k in DEFAULT_SETTINGS}}
-    if not isinstance(result['model'], str) or not re.fullmatch(r'[\w-]{1,100}', result['model']):
+    name = result['model']
+    if isinstance(name, str) and name.lower().endswith('.skel'):
+        name = name[:-5]
+    if not isinstance(name, str) or not safe_asset_name(name):
         result['enabled'] = False
+    else:
+        result['model'] = name
+    if not isinstance(result['bone_roles'], dict):
+        result['bone_roles'] = {}
     for k in ('animation', 'click_animation', 'sit_animation', 'seat_bone', 'standing_animation', 'walking_animation'):
         if not isinstance(result[k], str) or len(result[k]) > 100:
             result[k] = DEFAULT_SETTINGS[k]
@@ -184,8 +191,45 @@ def load_spine_settings(news_dir):
         result['ragdoll_renderer'] = 'gpu'
     if not isinstance(result['ragdoll_base_animation'], str) or len(result['ragdoll_base_animation'])>100:
         result['ragdoll_base_animation'] = 'Relax'
+    if result['enabled']:
+        from .compatibility import resolve_model_settings
+        try:
+            root = Path(news_dir) / 'effects' / 'spinedisplay'
+            result = resolve_model_settings(root, result)
+        except Exception as exc:
+            result['enabled'] = False
+            result['_asset_error'] = f'{type(exc).__name__}: {exc}'
+            print('[Velia Spine V65] Model load failed:', result['_asset_error'])
     return result
 
+
+def safe_asset_name(name):
+    return (isinstance(name, str) and 0 < len(name) <= 180 and name not in ('.','..')
+            and name == name.strip() and not name.endswith('.')
+            and not any(c in name for c in '/\\:*?"<>|')
+            and name.split('.')[0].upper() not in ('CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10)))
+            and all(ord(c) >= 32 for c in name))
+
+
+def atlas_page_files(root, name, pages):
+    """Resolve declared pages; single-page renamed triplets may use model.png."""
+    root = Path(root)
+    if not pages:
+        raise ValueError('Atlas has no texture pages')
+    paths = {}
+    for page in pages:
+        if not safe_asset_name(page):
+            raise ValueError(f'Unsafe atlas page name: {page}')
+        path = root / page
+        # A same-stem PNG is the user's explicit single-page triplet. This
+        # also avoids accidentally reading an older character's shared page
+        # when the atlas was renamed but its first line was not.
+        if len(pages)==1 and (root/(name+'.png')).is_file():
+            path = root/(name+'.png')
+        if not path.is_file():
+            raise FileNotFoundError(f'Missing atlas texture: {page}')
+        paths[page]=path
+    return paths
 
 
 def _read_atlas(path):
@@ -216,13 +260,28 @@ def _read_atlas(path):
 def model_fingerprint(root, name):
     digest = hashlib.sha256(SPRITE_BAKER_REVISION.encode('ascii'))
     pages, _ = _read_atlas(Path(root) / (name+'.atlas'))
-    for filename in [name+'.skel', name+'.atlas', *sorted(pages)]:
+    paths = {filename:Path(root)/filename for filename in (name+'.skel', name+'.atlas')}
+    paths.update(sorted(atlas_page_files(root,name,pages).items()))
+    for filename,path in paths.items():
         digest.update(filename.encode('utf-8'))
-        digest.update((Path(root)/filename).read_bytes())
+        digest.update(path.read_bytes())
     return digest.hexdigest()[:20]
 
 
-def sprite_cache_root(root, name):
+def sprite_cache_root(root, name, settings=None):
     # Stored alongside the model (a user-editable data location), separate from
     # the news text and effects configuration.
-    return Path(root) / 'frames' / model_fingerprint(root, name)
+    fingerprint = model_fingerprint(root, name)
+    # Preserve the existing V64 cache only when all legacy placement semantics
+    # match. Other assets/configurations get independent V65 caches.
+    if settings is not None and not (name == DEFAULT_SETTINGS['model'] and
+            settings.get('seat_bone') == 'F_Hip' and
+            settings.get('fps') == DEFAULT_SETTINGS['fps'] and
+            settings.get('antialias_samples') == DEFAULT_SETTINGS['antialias_samples'] and
+            all(settings.get(k)==DEFAULT_SETTINGS[k] for k in
+                ('animation','sit_animation','standing_animation','walking_animation','click_animation','ragdoll_base_animation'))):
+        layout = json.dumps([settings.get('seat_bone'),
+                             [settings.get(k) for k in ('animation','sit_animation','standing_animation','walking_animation','click_animation','ragdoll_base_animation')],
+                             settings.get('fps'),settings.get('antialias_samples'),'v65-adaptive'], ensure_ascii=False)
+        fingerprint += '-' + hashlib.sha256(layout.encode('utf-8')).hexdigest()[:12]
+    return Path(root) / 'frames' / fingerprint

@@ -4,11 +4,11 @@
     {
       "id": "slot1",
       "visible": true,
-      "tag": "歌曲上新",
-      "date": "2026-12-6",
-      "title": "全新SideStory「星星不愿入睡」",
-      "subtitle": "星星不愿入睡 专辑OST & 莫菲斯ep",
-      "image": "news_strds.png",
+      "tag": "VELIA · 更新",
+      "date": "2026-12",
+      "title": "信鸽推送：新歌一眼可见",
+      "subtitle": "最近上架的曲目集中呈现，随时进入歌曲详情。",
+      "image": "news_01.png",
       "offset": {
         "x": 0,
         "y": 0,
@@ -35,13 +35,13 @@
         "color": "#D6E5F5"
       },
       "details": {
-        "title": "全新SideStory「星星不愿入睡」",
-        "lead": "星星不愿入睡 专辑OST & 莫菲斯ep",
+        "title": "信鸽推送：新歌一眼可见",
+        "lead": "查看近期加入塞壬唱片曲库的音乐。",
         "body": [
-          "点击进入详情。",
-          "Lorem ipsum dolor sit amet, consectetur adipiscing elit"
+          "信鸽推送展示近期收录的曲目和封面，点击歌曲可进入详情。",
+          "此处为 Velia 应用内的示例新闻，替换 news.json 便可发布正式内容。"
         ],
-        "image": "news_strds.png",
+        "image": "news_01.png",
         "sections": []
       }
     },

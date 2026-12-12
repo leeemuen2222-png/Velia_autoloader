@@ -75,6 +75,7 @@ class SpinePetOverlay(SpineNewsOverlay):
         self._ragdoll_pending_impact = 0.0
         # Distinguish the first resting pose from every sit after movement.
         self._has_left_initial_seat = False
+        self._initial_stand_pending = True
         super().__init__(home_host, news_widget, news_dir)
         if self._bank is None:
             return
@@ -101,6 +102,14 @@ class SpinePetOverlay(SpineNewsOverlay):
         if not self._pet_ready:
             return
         fresh = load_spine_settings(self._news_dir)
+        if not fresh['enabled'] or fresh['model'] != self.settings['model'] or any(
+                fresh.get(k) != self.settings.get(k) for k in ('animation','sit_animation','standing_animation','walking_animation','click_animation','seat_bone','_bone_roles')):
+            # Model/rig changes must recreate both worker threads together.
+            # Keep the old pet intact until the next application restart.
+            print('[Velia Spine V65] Model/animation changes take effect after restarting Velia.')
+            if path and Path(path).exists() and path not in self._watcher.files():
+                self._watcher.addPath(path)
+            return
         for name in ('scale','horizontal_position','seat_offset_px','vertical_offset_px',
                      'flip_horizontal','pet_gravity','pet_walk_speed','autonomous_walk',
                      'allow_drag','pet_wander_interval_ms','pet_drag_threshold_px',
@@ -211,6 +220,10 @@ class SpinePetOverlay(SpineNewsOverlay):
             self._physics.gravity = self.settings['pet_gravity']
             self._physics.foot_offset = self._current_foot_offset()
         self._platforms = self._collect_platforms()
+        if not self.settings.get('_has_sit',True) and not self._has_left_initial_seat and self._physics.state=='seated':
+            self._physics.state='standing'
+            self._physics.platform=next((edge for edge in self._platforms if edge.kind=='news'),None)
+            self._physics.y=rect.bottom()-self._physics.foot_offset
         self._position_sprite()
         self._apply_silhouette_mask()
         self.raise_()
@@ -290,11 +303,13 @@ class SpinePetOverlay(SpineNewsOverlay):
                                 * random.uniform(.85, 1.15) / 1000.0)
 
     def _start_walking(self, platform, now, direction=None):
-        self._has_left_initial_seat = True
         p = self._physics
-        if platform is None or platform.right - platform.left < 65:
+        if (platform is None or platform.right - platform.left < 65 or
+                not self.settings.get('_has_walk',True) or
+                not self._bank.is_ready(self.settings['walking_animation'])):
             p.state = 'standing'
             return
+        self._has_left_initial_seat = True
         if direction in (-1, 1):
             self._walk_direction = direction
         elif not self._walk_started_at:
@@ -351,6 +366,13 @@ class SpinePetOverlay(SpineNewsOverlay):
         if p is None:
             super()._tick()
             return
+        if (not self.settings.get('_has_sit',True) and self._initial_stand_pending and
+                not self._has_left_initial_seat and p.state=='standing' and p.platform is not None and
+                self._bank.snapshot(self.settings['standing_animation'],0) is not None):
+            p.foot_offset=self._current_foot_offset()
+            p.y=p.platform.y-p.foot_offset
+            self._initial_stand_pending=False
+            self._position_sprite()
         if p.state == 'gliding' and self._glide:
             start,duration,x0,y0,x1,y1,platform=self._glide
             u=min(1.0,max(0.0,(now-start)/duration))
@@ -535,7 +557,7 @@ class SpinePetOverlay(SpineNewsOverlay):
         This intentionally uses the *after-movement* seat offset, not the
         homepage's initial Spawn offset.  The physics platform stays unchanged.
         """
-        if not self._pet_ready or self._physics is None:
+        if not self._pet_ready or self._physics is None or not self.settings.get('_has_sit',True):
             return False
         p = self._physics
         if p.state == 'dragging':
@@ -580,6 +602,8 @@ class SpinePetOverlay(SpineNewsOverlay):
         return True
 
     def _begin_interact(self):
+        if not self.settings.get('_has_click',True):
+            return
         name = self.settings['click_animation']
         if not self._bank or not self._bank.is_ready(name):
             return

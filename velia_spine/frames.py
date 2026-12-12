@@ -23,6 +23,10 @@ try:
 except ImportError:
     Image = ImageDraw = None
 from .core import NativeModel, parse
+from .settings import (atlas_page_files, model_fingerprint as _asset_fingerprint,
+                       sprite_cache_root as _asset_cache_root,
+                       load_spine_settings as _load_settings, _read_atlas as _parse_atlas)
+from .compatibility import resolve_animations, resolve_roles, seat_name, adaptive_unit_scale, SETUP_ANIMATION
 
 try:
     import numpy as np
@@ -105,90 +109,19 @@ DEFAULT_SETTINGS = {
 
 
 def load_spine_settings(news_dir):
-    try:
-        data = json.loads((Path(news_dir) / 'effects' / 'presets.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError, UnicodeError):
-        data = {}
-    values = data.get('spinedisplay', {}) if isinstance(data, dict) else {}
-    if not isinstance(values, dict):
-        values = {}
-    result = {**DEFAULT_SETTINGS, **{k: v for k, v in values.items() if k in DEFAULT_SETTINGS}}
-    if not isinstance(result['model'], str) or not re.fullmatch(r'[\w-]{1,100}', result['model']):
-        result['enabled'] = False
-    for k in ('animation', 'click_animation', 'sit_animation', 'seat_bone'):
-        if not isinstance(result[k], str) or len(result[k]) > 100:
-            result[k] = DEFAULT_SETTINGS[k]
-    limits = {
-        'scale': (float, .15, 3.0),
-        'horizontal_position': (float, .05, .95),
-        'vertical_offset_px': (int, -500, 500),
-        'seat_offset_px': (int, -250, 250),
-        'fps': (int, 8, 60),
-        'transition_ms': (int, 80, 1600),
-        'overflow_px': (int, 50, 600),
-        'start_time_seconds': (float, 0.0, 120.0),
-        'animation_speed': (float, 0.1, 3.0),
-        'render_scale': (float, 1.0, 1.0),
-        'preload_frames_per_tick': (int, 0, 4),
-        'frame_cache_mb': (int, 64, 2048),
-        'disk_cache_mb': (int, 64, 4096),
-        'qimage_cache_mb': (int, 64, 1024),
-        'overlay_top_px': (int, 0, 500),
-        'overlay_bottom_px': (int, 100, 900),
-        'overlay_left_fraction': (float, 0.20, 0.75),
-        'prebuffer_seconds': (float, 0.0, 5.0),
-        'prebuffer_click_seconds': (float, 0.0, 5.0),
-        'preload_max_seconds': (float, 1.0, 30.0),
-        'hit_mask_interval_ms': (int, 150, 1500),
-        'antialias_samples': (int, 1, 2),
-        'sprite_cache_mb': (int, 128, 2048),
-    }
-    for k, (fn, lo, hi) in limits.items():
-        try:
-            v = fn(result[k])
-            if not math.isfinite(v):
-                raise ValueError(k)
-            result[k] = max(lo, min(hi, v))
-        except (ValueError, TypeError, OverflowError):
-            result[k] = DEFAULT_SETTINGS[k]
-    result['preload_enabled'] = result['preload_enabled'] is not False
-    result['disk_frame_cache'] = result['disk_frame_cache'] is not False
-    if not isinstance(result['flip_horizontal'], bool):
-        result['flip_horizontal'] = DEFAULT_SETTINGS['flip_horizontal']
-    return result
+    return _load_settings(news_dir)
 
 
 def _read_atlas(path):
-    if path.stat().st_size > MAX_ATLAS_BYTES:
-        raise ValueError('Atlas exceeds size limit')
-    pages, regions, page, region = {}, {}, None, None
-    for line in path.read_text(encoding='utf-8-sig').splitlines():
-        v = line.strip()
-        if not v:
-            page, region = None, None
-        elif ':' not in v:
-            if page is None:
-                page, region = v, None
-                pages[page] = {}
-            else:
-                region = v
-                regions[v] = {'page': page}
-        else:
-            k, value = (t.strip() for t in v.split(':', 1))
-            if region is None and page is not None:
-                pages[page][k] = value
-            elif region is not None:
-                regions[region][k] = value
-    return pages, regions
+    return _parse_atlas(path)
 
 
 def _read_images(root, model):
     pages, regions = _read_atlas(root / (model + '.atlas'))
     sheets = {}
+    page_files = atlas_page_files(root, model, pages)
     for name, info in pages.items():
-        if Path(name).name != name:
-            raise ValueError('Unsafe atlas page name')
-        file = root / name
+        file = page_files[name]
         if not file.exists() or file.stat().st_size > MAX_TEXTURE_BYTES:
             raise ValueError(f'Missing texture: {name}')
         with Image.open(file) as image:
@@ -290,7 +223,8 @@ def _pil_triangle(canvas, image, src, dst, alpha):
 class SpineFrameRenderer:
     """Pure frame source that can be tested independently from the Qt window."""
     def __init__(self, root: Path, model_name: str, settings: dict):
-        self.root, self.name, self.settings = root, model_name, settings
+        self.root, self.name, self.settings = Path(root), model_name, dict(settings)
+        self.unit_scale = 1.5
         self.model = None
         self.textures = {}
         self.available = []
@@ -319,7 +253,18 @@ class SpineFrameRenderer:
             raise ValueError('SKEL exceeds size limit')
         self.model = NativeModel(path.read_bytes(),parse)
         self.model.cache_limit = 4
+        if not self.model.animations:
+            self.model.animations[SETUP_ANIMATION]={'duration':0.,'tracks':[]}
         self.available = list(self.model.animations)
+        # Direct renderer users (including the GPU diagnostic) get the same
+        # role resolution as the overlay. Resolved GUI settings stay stable.
+        if '_animation_names' not in self.settings:
+            self.settings.update(resolve_animations(self.available,self.settings))
+        self.bone_roles = resolve_roles(self.model.bones,self.settings.get('bone_roles'))
+        requested=self.settings.get('seat_bone','F_Hip')
+        if requested=='F_Hip' and 'F_Hip' in self.bone_roles:
+            requested=self.bone_roles['F_Hip']
+        self.settings['seat_bone'] = seat_name(self.model.bones,self.bone_roles,requested)
         self.textures = _read_images(self.root,self.name)
         self.seat_index = next((i for i,b in enumerate(self.model.bones)
                                 if b.name == self.settings['seat_bone']),None)
@@ -327,7 +272,7 @@ class SpineFrameRenderer:
             raise ValueError('Missing model animations or textures')
         points=[]
         # Measure common scale once, independent of pose / transition.
-        for name in dict.fromkeys([self.settings['sit_animation'],self.settings['animation'],self.settings['click_animation']]):
+        for name in dict.fromkeys([self.settings[k] for k in ('sit_animation','animation','click_animation','standing_animation','walking_animation','ragdoll_base_animation')]):
             if name not in self.model.animations:
                 continue
             d = float(self.model.animations[name]['duration'])
@@ -338,15 +283,20 @@ class SpineFrameRenderer:
         if points:
             self.bounds = (min(x for x,y in points),min(y for x,y in points),
                            max(x for x,y in points),max(y for x,y in points))
+        # Keep the old model's authored size and cache untouched, but shrink
+        # other models if sampled geometry would clip the fixed canvas.
+        self.unit_scale = adaptive_unit_scale(self.bounds)
         self.model.cache.clear()
         if self.settings.get('disk_frame_cache', True):
             # Invalidate cached frames whenever the actual model, Atlas or PNG changes.
             digest = hashlib.sha256()
             for name in (self.name+'.skel', self.name+'.atlas'):
                 digest.update((self.root/name).read_bytes())
-            for filename in sorted(self.root.glob('*.png')):
-                digest.update(filename.name.encode('utf-8'))
+            pages,_ = _read_atlas(self.root/(self.name+'.atlas'))
+            for page,filename in sorted(atlas_page_files(self.root,self.name,pages).items()):
+                digest.update(page.encode('utf-8'))
                 digest.update(filename.read_bytes())
+            digest.update(str((self.settings['seat_bone'],self.unit_scale)).encode('utf-8'))
             digest.update(b'news-spine-v40-antialias-cache')
             self._disk_cache = self.root.parents[2] / 'local' / 'cache' / 'spine_frames' / digest.hexdigest()[:20]
             try:
@@ -647,8 +597,8 @@ class SpineSpriteRenderer(SpineFrameRenderer):
             alpha = ((int(color) & 255)/255)*((int(slot) & 255)/255)*(g[7] if len(g)>7 else 1)
             if alpha < 0.001:
                 continue
-            points = [((origin[0]+(x-pivot[0])*SPRITE_UNIT_SCALE)*aa,
-                       (origin[1]-(y-pivot[1])*SPRITE_UNIT_SCALE)*aa)
+            points = [((origin[0]+(x-pivot[0])*self.unit_scale)*aa,
+                       (origin[1]-(y-pivot[1])*self.unit_scale)*aa)
                       for x, y in vertices]
             th, tw = tex.shape[:2] if ARRAY_RENDER else (tex.height, tex.width)
             for i in range(0, len(tri)-2, 3):
@@ -673,15 +623,8 @@ class SpineSpriteRenderer(SpineFrameRenderer):
 
 
 def model_fingerprint(root, name):
-    digest = hashlib.sha256(SPRITE_BAKER_REVISION.encode('ascii'))
-    pages, _ = _read_atlas(Path(root) / (name+'.atlas'))
-    for filename in [name+'.skel', name+'.atlas', *sorted(pages)]:
-        digest.update(filename.encode('utf-8'))
-        digest.update((Path(root)/filename).read_bytes())
-    return digest.hexdigest()[:20]
+    return _asset_fingerprint(root,name)
 
 
-def sprite_cache_root(root, name):
-    # Stored alongside the model (a user-editable data location), separate from
-    # the news text and effects configuration.
-    return Path(root) / 'frames' / model_fingerprint(root, name)
+def sprite_cache_root(root, name, settings=None):
+    return _asset_cache_root(root,name,settings)

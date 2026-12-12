@@ -7,6 +7,8 @@ No interpolation between animations; explicit Sit -> Interact -> Sit.
 from __future__ import annotations
 
 import json
+import hashlib
+import re
 import math
 import threading
 import time
@@ -14,7 +16,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, QRectF
-from PySide6.QtGui import QImage, QPainter, QBitmap
+from PySide6.QtGui import QImage, QPainter, QBitmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 from .settings import load_spine_settings, SPRITE_PIVOT, sprite_cache_root
@@ -26,8 +28,13 @@ class _SpriteBank:
     """Thread-safe per-frame image bank. Worker never touches QWidget/QPixmap."""
     def __init__(self, root: Path, model_name: str, settings: dict):
         self.root, self.model_name, self.settings = root, model_name, settings
-        self.cache = sprite_cache_root(root, model_name)
-        self.frames = {}
+        self.cache = sprite_cache_root(root, model_name, settings)
+        self.frames = OrderedDict()
+        self._disk_frames = {}
+        self._read_requests = OrderedDict()
+        self._read_event = threading.Event()
+        self._reader = None
+        self._union = None
         self.durations = {}
         self.complete = set()
         self.preview = None
@@ -42,20 +49,38 @@ class _SpriteBank:
     def start(self):
         self._thread = threading.Thread(target=self._run, name='velia-spine-sprite-bank', daemon=True)
         self._thread.start()
+        self._reader = threading.Thread(target=self._read_disk, name='velia-spine-cache-reader', daemon=True)
+        self._reader.start()
 
     def stop(self):
         self._stop.set()
+        self._read_event.set()
         # No blocking join on close; thread checks stop between frames.
 
     def snapshot(self, name, index):
+        key = (name, index)
         with self._lock:
-            return self.frames.get((name, index))
+            result = self.frames.get(key)
+            if result is not None:
+                self.frames.move_to_end(key)
+            elif key in self._disk_frames:
+                # Disk work is never performed on the GUI thread. Prefetch
+                # upcoming indices so playback can resume after a cache miss.
+                count=max(1,math.ceil(self.durations.get(name,0)*self.settings['fps']))
+                for i in range(9):
+                    k=(name,(index+i)%count)
+                    if k not in self.frames and k in self._disk_frames:
+                        self._read_requests[k]=None
+                while len(self._read_requests)>64:
+                    self._read_requests.popitem(last=False)
+                self._read_event.set()
+            return result
 
     def is_ready(self, name):
         with self._lock:
             return name in self.complete
 
-    def _offer(self, anim, index, image, x, y):
+    def _offer(self, anim, index, image, x, y, *, evict=False):
         # QImage is reentrant and implicitly shared. Construct it in the worker;
         # QWidget only reads a copy after the lock is released.
         if image.isNull():
@@ -63,17 +88,64 @@ class _SpriteBank:
         size = image.sizeInBytes()
         with self._lock:
             key = (anim, index)
-            if key in self.frames:
+            if key in self.frames or size>self._max_bytes:
                 return
+            if evict:
+                while self.frames and self._bytes+size>self._max_bytes:
+                    _, (old, _, _) = self.frames.popitem(last=False)
+                    self._bytes -= old.sizeInBytes()
             if self._bytes + size > self._max_bytes:
-                # Better retain a complete animation on disk than evict randomly
-                # and stall the GUI: a missing frame is held until reloaded.
                 return
             self.frames[key] = (image, x, y)
             self._bytes += size
 
+    def _remember_disk(self, anim, index, path, image, x, y):
+        with self._lock:
+            self._disk_frames[(anim,index)]=(path,x,y)
+        self._offer(anim,index,image,x,y)
+        if anim==self.settings['animation'] and index==0 and self.preview is None:
+            self.preview=(image,x,y)
+        if self._union is not None:
+            painter=QPainter(self._union)
+            painter.drawImage(x,y,image)
+            painter.end()
+
+    def _read_disk(self):
+        while not self._stop.is_set():
+            self._read_event.wait(.25)
+            if self._stop.is_set():
+                return
+            while not self._stop.is_set():
+                with self._lock:
+                    if not self._read_requests:
+                        self._read_event.clear()
+                        break
+                    key,_=self._read_requests.popitem(last=False)
+                    entry=self._disk_frames.get(key)
+                    cached=key in self.frames
+                if entry is None or cached:
+                    continue
+                path,x,y=entry
+                self._offer(*key,QImage(str(path)),x,y,evict=True)
+
+    def _save_union(self):
+        if self._union is None or self._stop.is_set():
+            return
+        self.cache.mkdir(parents=True,exist_ok=True)
+        tmp=self.cache/'silhouette.tmp.png'
+        if self._union.save(str(tmp)):
+            tmp.replace(self.cache/'silhouette.png')
+
+    def _animation_folder(self, anim):
+        # Spine animation paths may contain slashes, Unicode, or Windows
+        # reserved names. Keep existing simple cache names backward compatible.
+        if '-' not in self.cache.name and re.fullmatch(r'[A-Za-z0-9_-]+',anim) and anim.upper() not in (
+                'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))):
+            return self.cache / anim
+        return self.cache / ('track-'+hashlib.sha256(anim.encode('utf-8')).hexdigest())
+
     def _load_existing(self, anim, count):
-        folder = self.cache / anim
+        folder = self._animation_folder(anim)
         metadata = folder / 'index.json'
         try:
             items = json.loads(metadata.read_text(encoding='utf-8'))
@@ -82,10 +154,12 @@ class _SpriteBank:
             for i, item in enumerate(items):
                 if self._stop.is_set():
                     return False
-                qimage = QImage(str(folder / f'{i:04d}.png'))
+                path=folder / f'{i:04d}.png'
+                qimage = QImage(str(path))
                 if qimage.isNull():
                     return False
-                self._offer(anim, i, qimage, int(item['x']), int(item['y']))
+                self._remember_disk(anim,i,path,qimage,int(item['x']),int(item['y']))
+            self._save_union()
             with self._lock:
                 self.complete.add(anim)
             return True
@@ -93,7 +167,7 @@ class _SpriteBank:
             return False
 
     def _bake(self, renderer, anim, count, fps):
-        folder = self.cache / anim
+        folder = self._animation_folder(anim)
         folder.mkdir(parents=True, exist_ok=True)
         items = []
         for i in range(count):
@@ -113,15 +187,16 @@ class _SpriteBank:
             tmp = folder / f'{i:04d}.tmp'
             cropped.save(tmp, format='PNG', compress_level=3)
             tmp.replace(dest)
-            self._offer(anim, i, QImage(str(dest)), x0, y0)
+            self._remember_disk(anim,i,dest,QImage(str(dest)),x0,y0)
             items.append({'x': x0, 'y': y0})
-            if i == 0 and self.preview is None:
-                self.preview = (QImage(str(dest)), x0, y0)
+            if i==0:
+                self._save_union()
             # Yield after a bake frame; GUI paint has priority.
             time.sleep(.001)
         temp = folder / 'index.json.tmp'
         temp.write_text(json.dumps(items, separators=(',', ':')), encoding='utf-8')
         temp.replace(folder / 'index.json')
+        self._save_union()
         with self._lock:
             self.complete.add(anim)
 
@@ -134,8 +209,12 @@ class _SpriteBank:
                 self.settings.get('animation', 'Sit'),
                 self.settings.get('click_animation', 'Interact'),
                 self.settings.get('standing_animation', 'Relax'),
-                self.settings.get('walking_animation', 'Move'))))
+                self.settings.get('walking_animation', 'Move'),
+                self.settings.get('sit_animation', 'Sit'))))
             manifest_path = self.cache / 'manifest.json'
+            if QImage(str(self.cache/'silhouette.png')).isNull() or not manifest_path.is_file():
+                self._union=QImage(640,768,QImage.Format_ARGB32_Premultiplied)
+                self._union.fill(Qt.transparent)
             try:
                 manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
                 if (manifest.get('fps') == fps and
@@ -201,6 +280,8 @@ class SpineNewsOverlay(QWidget):
         self._poster = None
         self._silhouette = QImage()
         self._mask_loaded = False
+        self._mask_stamp = None
+        self._last_mask_check = 0.
         self._scene_scale = 1.0
         self._anchor = (0., 0.)
         self._last_mask_key = None
@@ -229,6 +310,10 @@ class SpineNewsOverlay(QWidget):
             self._bank = _SpriteBank(model_root, model_name, self.settings)
             preview_file = self._bank.cache / 'preview.png'
             self._silhouette = QImage(str(self._bank.cache / 'silhouette.png'))
+            if self._silhouette.isNull():
+                # A new model's empty transparent overlay must not swallow
+                # clicks on the news or player while its first mask bakes.
+                self.setMask(QRegion(0,0,1,1))
             if preview_file.is_file():
                 p = QImage(str(preview_file))
                 if not p.isNull():
@@ -341,6 +426,8 @@ class SpineNewsOverlay(QWidget):
     def _interact(self):
         if self._bank is None:
             return
+        if not self.settings.get('_has_click',True):
+            return
         if not self._bank.is_ready(self.settings['click_animation']):
             self._queued_interaction = True
             return
@@ -355,9 +442,21 @@ class SpineNewsOverlay(QWidget):
     def _tick(self):
         if self._bank is None or not self.isVisible():
             return
-        if not self._mask_loaded and self._bank.cache.joinpath('silhouette.png').is_file():
-            self._silhouette = QImage(str(self._bank.cache / 'silhouette.png'))
-            self._apply_silhouette_mask()
+        mask_path=self._bank.cache/'silhouette.png'
+        check_now=time.monotonic()
+        if (not getattr(self,'_live_show',False) and
+                check_now-self._last_mask_check >= self.settings['hit_mask_interval_ms']/1000.):
+            self._last_mask_check=check_now
+            try:
+                stamp=mask_path.stat().st_mtime_ns
+                if stamp!=self._mask_stamp:
+                    image=QImage(str(mask_path))
+                    if not image.isNull():
+                        self._silhouette=image
+                        self._mask_stamp=stamp
+                        self._apply_silhouette_mask()
+            except OSError:
+                pass
         if self._queued_interaction and self._bank.is_ready(self.settings['click_animation']):
             self._interact()
         if not self._bank.is_ready(self._animation):

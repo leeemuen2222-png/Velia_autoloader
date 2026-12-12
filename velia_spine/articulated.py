@@ -25,8 +25,16 @@ class ArticulatedSolver:
                     self.parts.append((rig.ids[n], mass))
         for group in ('ears','hair'):
             self.parts.extend((i,.002) for i in rig.groups[group])
+        if 'F_Hip' not in rig.ids and 'F_Body' in rig.ids:
+            self.parts.append((rig.ids['F_Body'],.20))
+        if self.parts and not any(name in rig.ids for name in ('F_Hip','F_Body','F_Breast')):
+            if not any(i==rig.seat_index for i,m in self.parts):
+                self.parts.append((rig.seat_index,.43))
         if not self.parts:
-            self.parts = [(i,1.) for i in self.joints] or [(0,1.)]
+            # No reliable anatomy: use a bounded rigid-body approximation
+            # rather than assigning arbitrary joints and flexion constraints.
+            candidates = sorted(range(len(rig.bones)),key=lambda i:abs(rig.bones[i].length or 0.),reverse=True)[:12]
+            self.parts = [(i,max(1.,abs(rig.bones[i].length or 0.))) for i in candidates] or [(0,1.)]
         total = sum(m for _,m in self.parts)
         self.parts = [(i,m/total*rig.mass_scale) for i,m in self.parts]
         self.ancestors = {}
@@ -77,12 +85,12 @@ class ArticulatedSolver:
             j=j-ref; Js.append(j)
             M+=m*(j.T@j)
             b=r.bones[i]; a=mats[i]
-            length=max(8.,abs(float(b.length or 0.))*math.hypot(a[0],a[2]))
+            length=max(8.*r.model_unit_factor,abs(float(b.length or 0.))*math.hypot(a[0],a[2]))
             spin=np.array([1.]+[float(k in self.ancestors[i]) for k in self.joints])
             M+=m*length**2/12.*np.outer(spin,spin)
         # Small positive diagonal models unrepresented soft tissue and avoids
         # singularities at massless decorative controls.
-        M+=np.diag([.5]+[.25]*len(self.joints))*r.mass_scale
+        M+=np.diag([.5]+[.25]*len(self.joints))*r.mass_scale*r.model_unit_factor**2
         return M,parts,Js
 
     def bounds(self,i,base):
@@ -99,7 +107,13 @@ class ArticulatedSolver:
                 rest=math.atan2(a.cross(b),a.dot(b))
                 # Model-specific flexion convention from Relax pose: both
                 # knees negative; elbows mirrored. Allow slight extension.
-                sign=-1 if leg or side=='R' else 1
+                if r.legacy_roles:
+                    sign=-1 if leg or side=='R' else 1
+                elif abs(rest)>math.radians(3):
+                    sign=1 if rest>0 else -1
+                else:
+                    # Straight imported joints have no reliable flexion sign.
+                    return lo,hi
                 lower,upper=sorted((sign*math.radians(-8),sign*math.radians(145)))
                 lo=max(lo,lower-rest); hi=min(hi,upper-rest)
                 if lo>hi: lo=hi=min(max(0.,lower-rest),upper-rest)
