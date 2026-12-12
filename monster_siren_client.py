@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+import threading
 import uuid
 import urllib.parse
 import urllib.request
@@ -54,10 +56,14 @@ def catalogue():
     return merged_catalogue()
 
 
+@lru_cache(maxsize=128)
+def _song_detail_cached(cid, time_bucket):
+    return api("/api/song/" + cid)
+
 def song_detail(cid):
     if not str(cid).isdigit():
         raise ValueError("Invalid song id")
-    return api("/api/song/" + str(cid))
+    return dict(_song_detail_cached(str(cid), int(time.monotonic()//120)))
 
 
 def album_detail(cid):

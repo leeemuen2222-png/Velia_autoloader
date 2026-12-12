@@ -125,7 +125,8 @@ def load_news_entries(directory: Path):
 def load_news_effects(directory: Path):
     path = directory / 'effects' / 'presets.json'
     try:
-        settings = json.loads(path.read_text(encoding='utf-8'))
+        from velia_spine.config_split import merged
+        settings = merged(path.parent)
         if not isinstance(settings, dict):
             return {}
     except (OSError, ValueError, UnicodeError):

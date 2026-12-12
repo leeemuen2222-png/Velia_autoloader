@@ -1,0 +1,40 @@
+{
+  "spinedisplay": {
+    "01_角色与显示": {
+      "enabled": true,
+      "model": "build_char_4152_morphs",
+      "_note_model": "spinedisplay 内三件套的文件名前缀（不含扩展名）",
+      "scale": 0.4,
+      "_note_scale": "角色缩放比例；不改变源模型",
+      "sit_on_border": true,
+      "_note_sit_on_border": "是否坐在新闻板边缘"
+    },
+    "02_动画": {
+      "animation": "Sit",
+      "click_animation": "Interact",
+      "sit_animation": "Sit",
+      "standing_animation": "Relax",
+      "walking_animation": "Move"
+    },
+    "03_自主行为": {
+      "pet_enabled": true,
+      "allow_drag": true,
+      "autonomous_walk": true,
+      "pet_walk_speed": 65.0,
+      "_note_pet_walk_speed": "行走速度（像素/秒）",
+      "pet_wander_interval_ms": 9000,
+      "_note_pet_wander_interval_ms": "自主行为等待时间（毫秒）",
+      "pet_turn_weight": 30,
+      "_note_pet_turn_weight": "转身相对权重，非固定百分比",
+      "pet_sit_weight": 10,
+      "_note_pet_sit_weight": "坐下相对权重，非固定百分比",
+      "pet_sit_duration_ms": 4500,
+      "_note_pet_sit_duration_ms": "坐姿持续时间（毫秒）"
+    },
+    "04_物理": {
+      "ragdoll_enabled": true,
+      "ragdoll_base_animation": "Relax",
+      "_note_ragdoll_base_animation": "物理状态采用的基础姿态"
+    }
+  }
+}

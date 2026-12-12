@@ -23,6 +23,17 @@ from .settings import load_spine_settings, SPRITE_PIVOT, sprite_cache_root
 
 FPS_DEFAULT = 60
 
+def _frame_image(path):
+    image=QImage(str(path))
+    if image.isNull() and path.suffix=='.webp':
+        # Qt distributions without the WebP plugin use existing Pillow runtime.
+        from PIL import Image
+        with Image.open(path) as im:
+            rgba=im.convert('RGBA')
+            image=QImage(rgba.tobytes(),rgba.width,rgba.height,rgba.width*4,QImage.Format_RGBA8888).copy()
+    return image
+
+
 
 class _SpriteBank:
     """Thread-safe per-frame image bank. Worker never touches QWidget/QPixmap."""
@@ -126,7 +137,7 @@ class _SpriteBank:
                 if entry is None or cached:
                     continue
                 path,x,y=entry
-                self._offer(*key,QImage(str(path)),x,y,evict=True)
+                self._offer(*key,_frame_image(path),x,y,evict=True)
 
     def _save_union(self):
         if self._union is None or self._stop.is_set():
@@ -154,8 +165,9 @@ class _SpriteBank:
             for i, item in enumerate(items):
                 if self._stop.is_set():
                     return False
-                path=folder / f'{i:04d}.png'
-                qimage = QImage(str(path))
+                path=folder / f'{i:04d}.webp'
+                if not path.is_file(): path=folder / f'{i:04d}.png'
+                qimage = _frame_image(path)
                 if qimage.isNull():
                     return False
                 self._remember_disk(anim,i,path,qimage,int(item['x']),int(item['y']))
@@ -183,11 +195,15 @@ class _SpriteBank:
             x1 = min(img.width, x1 + 3)
             y1 = min(img.height, y1 + 3)
             cropped = img.crop((x0, y0, x1, y1))
-            dest = folder / f'{i:04d}.png'
+            dest = folder / f'{i:04d}.webp'
             tmp = folder / f'{i:04d}.tmp'
-            cropped.save(tmp, format='PNG', compress_level=3)
+            try:
+                cropped.save(tmp, format='WEBP', lossless=True, quality=80, method=1, exact=True)
+            except (OSError, ValueError):
+                dest=folder / f'{i:04d}.png'
+                cropped.save(tmp,format='PNG',compress_level=6)
             tmp.replace(dest)
-            self._remember_disk(anim,i,dest,QImage(str(dest)),x0,y0)
+            self._remember_disk(anim,i,dest,_frame_image(dest),x0,y0)
             items.append({'x': x0, 'y': y0})
             if i==0:
                 self._save_union()

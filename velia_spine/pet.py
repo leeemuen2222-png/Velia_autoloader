@@ -91,10 +91,10 @@ class SpinePetOverlay(SpineNewsOverlay):
             # only signals a condition; it never blocks the GUI thread.
             self._live.warm()
         self._watcher = QFileSystemWatcher(self)
-        preset = self._news_dir / 'effects' / 'presets.json'
-        if preset.is_file():
-            self._watcher.addPath(str(preset))
-            self._watcher.fileChanged.connect(self._reload_placement_settings)
+        for filename in ('quickset.json','preset.json','presets.json'):
+            preset = self._news_dir / 'effects' / filename
+            if preset.is_file(): self._watcher.addPath(str(preset))
+        self._watcher.fileChanged.connect(self._reload_placement_settings)
         QTimer.singleShot(0, self.reposition)
 
     def _reload_placement_settings(self, path):

@@ -1,0 +1,10 @@
+2026-12-12 22:03:42,841 INFO V54 live ragdoll thread started; requested backend=cpu
+2026-12-12 22:03:43,093 INFO V63 coupled articulated solver=True; constraint passes=7; model bones=196
+2026-12-12 22:03:43,093 INFO Live ragdoll rendering on CPU worker thread (1x)
+2026-12-12 22:03:43,093 INFO Ragdoll renderer prewarm completed; backend=cpu
+----------------------------------------------------------------------
+Ran 42 tests in 20.654s
+
+OK
+Drive peak-to-peak radians: 0.538 0.758 Coast first/fifth second: 0.705 0.342
+755/755 frames converted; 242,774,176 -> 160,449,092 bytes; saved 82,325,084

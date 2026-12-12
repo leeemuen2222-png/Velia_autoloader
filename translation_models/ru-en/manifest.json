@@ -1,0 +1,16 @@
+{
+  "prefix": null,
+  "id": "opus-mt-ru-en-ct2-int8",
+  "direction": {
+    "from": "ru",
+    "to": "en"
+  },
+  "source": "https://huggingface.co/Helsinki-NLP/opus-mt-ru-en",
+  "license": "CC-BY-4.0",
+  "attribution": "Helsinki-NLP / OPUS-MT",
+  "conversion": {
+    "tool": "ct2-transformers-converter",
+    "quantization": "int8",
+    "ctranslate2": "4.8.4"
+  }
+}

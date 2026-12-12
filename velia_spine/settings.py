@@ -79,7 +79,8 @@ DEFAULT_SETTINGS = {
 
 def load_spine_settings(news_dir):
     try:
-        data = json.loads((Path(news_dir) / 'effects' / 'presets.json').read_text(encoding='utf-8'))
+        from .config_split import merged
+        data = merged(Path(news_dir) / 'effects')
     except (OSError, ValueError, UnicodeError):
         data = {}
     values = data.get('spinedisplay', {}) if isinstance(data, dict) else {}

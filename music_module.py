@@ -22,12 +22,14 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from lyric_languages import index_lyrics, local_lyrics, language_name, lyric_index, show_language_selector, roller_pitch, bilingual_file, declared_bilingual, language_code
 import monster_siren_client as siren
+import velia_translate as vt
 from music_metadata_store import MusicMetadataStore, FIELDS as METADATA_FIELDS
 from news_carousel import NewsCarousel, load_news_entries, load_news_effects
 from velia_spine.pet import SpinePetOverlay
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, Property, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, Property, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal, QVariantAnimation
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion, QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from shiboken6 import isValid as _qt_is_valid
@@ -94,8 +96,9 @@ class LocalPreferences:
         except (OSError, ValueError):
             self.data = {}
 
-    def value(self, key, default=None):
-        return self.data.get(key, default)
+    def value(self, key, default=None, type=None):
+        value = self.data.get(key, default)
+        return type(value) if type is not None else value
 
     def setValue(self, key, value):
         self.data[key] = value
@@ -713,10 +716,24 @@ def _parse_lrc(path):
 
     stamp_re = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 
+    previous_stamps = []
+    # Explicit bilingual files may put the translation on the following line
+    # without repeating the timestamp. Untagged files retain legacy parsing.
+    allow_continuation = bilingual_file(path)
     for line in raw.splitlines():
         stamps = list(stamp_re.finditer(line))
         if not stamps:
+            value = line.strip()
+            if allow_continuation and previous_stamps and value and not value.startswith("["):
+                for stamp in previous_stamps:
+                    bucket = grouped[stamp]
+                    if len(bucket) == 1 and value not in bucket:
+                        bucket.append(value)
+                previous_stamps = []
+            else:
+                previous_stamps = []
             continue
+        previous_stamps = []
 
         lyric = stamp_re.sub("", line).strip()
         if not lyric:
@@ -736,6 +753,7 @@ def _parse_lrc(path):
 
             stamp_ms = minutes * 60000 + seconds * 1000 + frac_ms
             bucket = grouped.setdefault(stamp_ms, [])
+            previous_stamps.append(stamp_ms)
 
             # Avoid accidental duplicated bilingual lines while preserving order.
             if lyric not in bucket:
@@ -1023,6 +1041,89 @@ class MusicAlbumHeader(HoverDepthCard):
         super().mouseReleaseEvent(event)
 
 
+class EvenLyricRoller(QWidget):
+    """Fixed-pitch timestamp rows, independent of text and layout size hints."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(320)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._lyrics = None
+        self._target = 0
+        self._position = 0.0
+        self._message = []
+        self._motion = QVariantAnimation(self)
+        self._motion.setDuration(240)
+        self._motion.setEasingCurve(QEasingCurve.OutCubic)
+        self._motion.valueChanged.connect(self._advance)
+
+    def _advance(self, value):
+        self._position = float(value)
+        self.update()
+
+    def set_lyrics(self, lyrics, current, message):
+        target = max(0, current)
+        changed_source = lyrics is not self._lyrics
+        self._lyrics = lyrics
+        self._message = message
+        if changed_source or not lyrics or current < 0 or abs(target - self._target) > 1:
+            self._motion.stop()
+            self._position = float(target)
+        elif target != self._target:
+            # Continue from the visible position, not the previous target.
+            self._motion.stop()
+            self._motion.setStartValue(float(self._position))
+            self._motion.setEndValue(float(target))
+            self._motion.start()
+        self._target = target
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        pitch = roller_pitch(self.height())
+        center = self.height() / 2.0
+        if self._lyrics:
+            first = max(0, math.floor(self._position) - 4)
+            last = min(len(self._lyrics), math.ceil(self._position) + 5)
+            entries = ((i, self._lyrics[i][1]) for i in range(first, last))
+        else:
+            entries = [(0, self._message)]
+        flags = Qt.AlignCenter.value | Qt.TextWordWrap.value
+        width = max(1, self.width() - 8)
+        for i, lines in entries:
+            if isinstance(lines, str):
+                lines = [lines]
+            text = "\n".join(str(line) for line in lines if str(line).strip())
+            if not text:
+                continue
+            distance = abs(i - self._position)
+            if distance > 3.6:
+                continue
+            # All row centers are equally spaced, including during animation.
+            rect = QRectF(4, center + (i - self._position) * pitch - pitch / 2 + 3,
+                          width, max(1.0, pitch - 6))
+            font = QFont(self.font())
+            size = round(22 - min(distance, 3) * 3)
+            if len(lines) > 1:
+                size = min(size, 20)
+            font.setWeight(QFont.Weight.Bold if distance < 0.5 else QFont.Weight.Normal)
+            # Fit wrapped or multi-line lyrics into the same reserved row.
+            for px in range(size, 6, -1):
+                font.setPixelSize(px)
+                metrics = QFontMetrics(font)
+                if metrics.boundingRect(rect.toRect(), flags, text).height() <= rect.height():
+                    break
+            painter.setFont(font)
+            colors = ("#f0f0f0", "#8d8d8d", "#565656", "#343434")
+            d = min(3, int(distance + 0.5))
+            painter.setPen(QColor(theme_css(colors[d])))
+            painter.save()
+            painter.setClipRect(rect)
+            painter.drawText(rect, flags, text)
+            painter.restore()
+        painter.end()
+
+
 class DesktopLyricsWindow(QWidget):
     positionChanged = Signal(int, int)
 
@@ -1036,6 +1137,7 @@ class DesktopLyricsWindow(QWidget):
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.label = QLabel("", self)
+        self.label.setTextFormat(Qt.PlainText)
         self.label.setAlignment(Qt.AlignCenter)
         self.label.setWordWrap(True)
         self.label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -1469,6 +1571,10 @@ class MusicPage(QWidget):
         self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="velia-artwork")
         self.media_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="velia-audio")
         self.metadata_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="velia-metadata")
+        self.lyric_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="velia-lyrics")
+        self.translation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="velia-translation")
+        self._translation_pending = set()
+        self._audio_after_lyrics = None
         self._selection_token = 0
         self._purge_token = -1
         self._pending_save = False
@@ -1592,7 +1698,7 @@ class MusicPage(QWidget):
         # QTimer.singleShot(150, self._refresh_music_search_index)
 
     def _submit(self, kind, fn, *args):
-        queue = (self.media_executor if kind.startswith(("audio:", "save:")) else
+        queue = (self.translation_executor if kind.startswith("translate:") else self.lyric_executor if kind.startswith("lyrics:") else self.media_executor if kind.startswith(("audio:", "save:")) else
                  self.metadata_executor if kind.startswith(("credits:", "catalogue", "wiki:", "music_index", "album_preview:", "album_supplement:", "lyrics:")) else self.executor)
         future = queue.submit(fn, *args)
         def deliver(done):
@@ -1819,6 +1925,18 @@ class MusicPage(QWidget):
                     time.sleep(0.4 * (attempt + 1))
         return 'failed', [], last_error[:160]
 
+    def _online_lyric_options(self, track, lines):
+        # Official LRC may carry language tags even though cached file is a CID.
+        path=LYRIC_CACHE_DIR/(str(track['cid'])+'.lrc')
+        code=declared_bilingual(path)
+        if not code:
+            try:
+                match=re.search(r'(?im)^\s*\[(?:la|lang|language)\s*:\s*([^\]]+)\]',path.read_text(encoding='utf-8-sig',errors='replace'))
+                code=language_code(match.group(1).strip()) if match else None
+            except OSError: pass
+        track.setdefault('lyric_languages',{})[code or 'original']=lines
+        track['lyric_language']=code or 'original'
+
     def _request_official_lyrics(self, track):
         """Resolve lyrics for every selected online song, even without play."""
         if not track.get('online'):
@@ -1839,6 +1957,7 @@ class MusicPage(QWidget):
             parsed = _parse_lrc(cached)
             if parsed:
                 track['lyrics'] = parsed
+                self._online_lyric_options(track, parsed)
                 self._lyric_state[cid] = 'ready'
                 if 0 <= self.current_index < len(self.tracks) and self.tracks[self.current_index] is track:
                     self.current_lyrics = parsed
@@ -1848,7 +1967,69 @@ class MusicPage(QWidget):
         self._lyric_state[cid] = 'loading'
         self._submit('lyrics:' + cid, self._official_lyrics_job, cid)
 
+    def _request_translation(self, track):
+        if not track.get('lyrics') or not self.settings_store.value('auto_translate', True, type=bool):
+            return
+        options = track.setdefault('lyric_languages', {})
+        target = str(self.settings_store.value('translation_target', 'zh'))
+        if target in options or target+'@auto' in options or any(target in c.split('+') for c in options if '@' not in c):
+            return
+        # Always translate from original material, never from a previously generated translation.
+        source_code = track.get('_translation_source_code') or track.get('lyric_language')
+        if source_code and ('+' in source_code or '@' in source_code):
+            source_code = next((c for c in options if c in vt.LANGUAGES and c != target), None)
+        lines = options.get(source_code) or track.get('_translation_original') or track['lyrics']
+        if any(isinstance(v,list) and len(v)>1 for _,v in lines): return
+        hint = source_code if source_code in vt.LANGUAGES else str(self.settings_store.value('translation_source','auto'))
+        token = self._selection_token
+        if token in self._translation_pending: return
+        self._translation_pending.add(token)
+        lines = list(lines)
+        threads = int(self.settings_store.value('translation_threads',2))
+        download = self.settings_store.value('translation_download',False,type=bool)
+        def work():
+            source = vt.detect(lines,hint)
+            if not source or source==target:return None
+            result=vt.translate(lines,source,target,threads,download)
+            return source, target, lines, vt.options_for(lines,source,target,result)
+        self._submit('translate:'+str(token),work)
+
+    def _audio_lyrics_timeout(self, token):
+        if self._audio_after_lyrics == token == self._selection_token and 0 <= self.current_index < len(self.tracks):
+            self._audio_after_lyrics=None
+            self._start_selected_audio(self.tracks[self.current_index])
+
+    def _start_selected_audio(self, track):
+        self.play_btn.setEnabled(False)
+        self.scan_status.setText(TXT("正在获取歌曲并缓存…", "Fetching song into temporary cache…"))
+        self._submit("audio:"+str(self._selection_token)+":"+track['cid'],self._online_job,dict(track))
+
     def _network_done(self, kind, value, error):
+        if kind=='translation-install':
+            self.translation_status.setText(TXT('安装失败：','Installation failed: ')+str(error)[:200] if error else TXT('安装完成；请选择歌曲重试。','Installed; select a song to retry.'))
+            return
+        if kind.startswith('translate:'):
+            token=int(kind.split(':')[1]); self._translation_pending.discard(token)
+            if token!=self._selection_token or not 0<=self.current_index<len(self.tracks):return
+            if error:
+                self.lyric_language_combo.setToolTip(TXT('自动翻译失败：','Automatic translation failed: ')+str(error)[:180])
+                self.scan_status.setToolTip(TXT('自动翻译失败：','Automatic translation failed: ')+str(error)[:180])
+                print('[Velia translation]',error);return
+            if value:
+                source,target,lines,options=value
+                track=self.tracks[self.current_index]
+                existing=track.setdefault('lyric_languages',{})
+                track['_translation_source_code']=source
+                track['_translation_original']=lines
+                existing.pop('original',None)
+                existing.setdefault(source,lines)
+                existing.update(options)
+                track['lyric_language']=source+'+'+target+'@auto'
+                track['lyrics']=self.current_lyrics=existing[track['lyric_language']]
+                self.current_lyric_index=lyric_index(self.current_lyrics,self.player.position())
+                self._sync_lyric_language_combo(track)
+                self._update_lyric_roller(self.current_lyric_index)
+            return
         if kind.startswith('lyrics:'):
             cid = kind.split(':', 1)[1]
             self._lyric_pending.discard(cid)
@@ -1865,6 +2046,7 @@ class MusicPage(QWidget):
                           if str(item.get('cid')) == cid), None)
             if track is not None and state == 'ready' and lyrics:
                 track['lyrics'] = lyrics
+                self._online_lyric_options(track, lyrics)
             if (track is not None and self.current_index >= 0
                     and self.current_index < len(self.tracks)
                     and self.tracks[self.current_index] is track):
@@ -1874,6 +2056,11 @@ class MusicPage(QWidget):
                     self._position_changed(self.player.position())
                 else:
                     self._update_lyric_roller(-1)
+                self._sync_lyric_language_combo(track)
+                self._request_translation(track)
+                if self._audio_after_lyrics == self._selection_token:
+                    self._audio_after_lyrics=None
+                    self._start_selected_audio(track)
             return
         if kind == 'album_directory':
             if error:
@@ -2030,7 +2217,7 @@ class MusicPage(QWidget):
             # without lyrics must not erase lyrics that arrived first.
             if lyrics:
                 track["lyrics"] = lyrics
-            track["track"] = str(next((i for i, x in enumerate(album.get("songs", [])) if str(x.get("cid")) == cid), -1) + 1) if album else ""
+            track["track"] = str(next((i for i, x in enumerate(album.get("songs", [])) if str(x.get("cid")) == cid), -1) + 1) if album else track.get("track", "")
             track["intro"] = (album or {}).get("intro", "") or track.get('intro', '')
             if not track["intro"]:
                 self._submit("wiki:" + token, siren.wiki_fallback, track["title"])
@@ -2140,12 +2327,7 @@ class MusicPage(QWidget):
     def _online_job(self, track):
         cid = track["cid"]
         detail = siren.song_detail(cid)
-        album = {}
-        if track.get("album_cid"):
-            try:
-                album = siren.album_detail(track["album_cid"])
-            except Exception:
-                pass
+        album = {}  # Album information is fetched separately; never block audio.
         url = detail.get("sourceUrl", "")
         suffix = Path(__import__("urllib.parse", fromlist=["urlparse"]).urlparse(url).path).suffix.lower()
         if suffix not in (".wav", ".mp3", ".flac", ".ogg", ".m4a"):
@@ -2164,6 +2346,10 @@ class MusicPage(QWidget):
         self._playlist_promoted_track = ''
         self.tracks = self.online_tracks if self.source_kind == "online" else self.local_tracks
         self.current_index = -1
+        self._sync_lyric_language_combo(None)
+        self.current_lyrics = []
+        self.current_lyric_index = -1
+        self._update_lyric_roller(-1)
         self.online_limit = 95
         self._rebuild_playlist()
         self._refresh_daily_song()
@@ -2332,6 +2518,7 @@ class MusicPage(QWidget):
             self.detail_values["Cover"].setText(track["cover_desc"])
         else:
             self.hero_title.setText(TXT("未选择歌曲", "No track selected"))
+        self._sync_lyric_language_combo(self.tracks[self.current_index] if 0 <= self.current_index < len(self.tracks) else None)
         self._update_lyric_roller(self.current_lyric_index)
         self.window().setWindowTitle(TXT("Velia音乐播放器", "Velia Music Player"))
         if self.desktop_lyrics.editing:
@@ -4664,14 +4851,8 @@ class MusicPage(QWidget):
         lyric_lay.setContentsMargins(30, 12, 30, 12)
         lyric_lay.setSpacing(4)
 
-        self.lyric_labels = []
-        for i in range(7):
-            lbl = QLabel("")
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setWordWrap(True)
-            lbl.setMinimumHeight(34 if i != 3 else 50)
-            self.lyric_labels.append(lbl)
-            lyric_lay.addWidget(lbl)
+        self.lyric_roller = EvenLyricRoller(lyric_frame)
+        lyric_lay.addWidget(self.lyric_roller, 1)
         rl.addWidget(lyric_frame, 1)
 
         transport = QFrame()
@@ -4696,6 +4877,14 @@ class MusicPage(QWidget):
         tl.addLayout(time_row)
 
         controls = QHBoxLayout()
+        self.lyric_language_combo = VisibleComboBox()
+        self.lyric_language_combo.setMinimumWidth(108)
+        self.lyric_language_combo.setMaximumWidth(300)
+        self.lyric_language_combo.setFixedHeight(32)
+        self.lyric_language_combo.setToolTip(TXT("歌词语言", "Lyric language"))
+        self.lyric_language_combo.currentIndexChanged.connect(self._lyric_language_changed)
+        self.lyric_language_combo.hide()
+        controls.addWidget(self.lyric_language_combo)
         controls.addStretch(1)
         self.prev_btn = FloatingButton("◀")
         self.prev_btn.setFixedSize(38, 34)
@@ -4862,9 +5051,40 @@ class MusicPage(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color:#787878; font-size:12px;")
         grid.addWidget(note, 12, 0, 1, 2)
-        grid.setRowStretch(13, 1)
+        grid.addWidget(self._localized_label('自动歌词翻译','Automatic lyric translation'),14,0,1,2)
+        self.translate_check=VisibleCheckBox(TXT('启用自动翻译（本地与在线）','Automatic translation (local and online)'))
+        self.translate_check.setChecked(self.settings_store.value('auto_translate',True,type=bool))
+        self.translate_check.toggled.connect(lambda v:self.settings_store.setValue('auto_translate',v))
+        grid.addWidget(self.translate_check,15,0,1,2)
+        for row,key,zh,en,default,choices in [(16,'translation_target','目标语言','Target language','zh',vt.LANGUAGES),(17,'translation_source','原始语言（无标签时）','Source language (untagged)','auto',('auto',)+vt.LANGUAGES)]:
+            grid.addWidget(self._localized_label(zh,en),row,0)
+            combo=VisibleComboBox()
+            for code in choices:combo.addItem(TXT('自动检测','Auto detect') if code=='auto' else language_name(code,APP_SETTINGS['language']=='en'),code)
+            combo.setCurrentIndex(max(0,combo.findData(str(self.settings_store.value(key,default)))))
+            combo.currentIndexChanged.connect(lambda _,c=combo,k=key:self.settings_store.setValue(k,c.currentData()))
+            grid.addWidget(combo,row,1)
+        grid.addWidget(self._localized_label('CPU 翻译线程','CPU translation threads'),18,0)
+        spin=IconSpinBox();spin.setRange(1,4);spin.setValue(int(self.settings_store.value('translation_threads',2)))
+        spin.valueChanged.connect(lambda v:self.settings_store.setValue('translation_threads',v));grid.addWidget(spin,18,1)
+        download=VisibleCheckBox(TXT('允许按需下载量化模型','Allow on-demand model downloads'))
+        download.setChecked(self.settings_store.value('translation_download',False,type=bool))
+        download.toggled.connect(lambda v:self.settings_store.setValue('translation_download',v));grid.addWidget(download,19,0,1,2)
+        install=FloatingButton(TXT('安装轻量翻译运行库','Install lightweight translation runtime'))
+        install.clicked.connect(self._install_translation_runtime)
+        grid.addWidget(install,20,0,1,2)
+        self.translation_status=self._localized_label('首次安装需要联网；之后已下载的模型可离线使用。','First installation requires internet; downloaded models work offline.')
+        self.translation_status.setWordWrap(True);grid.addWidget(self.translation_status,21,0,1,2)
+        grid.setRowStretch(22, 1)
         system.setWidget(host)
         return system
+
+    def _install_translation_runtime(self):
+        self.translation_status.setText(TXT('正在安装翻译运行库…','Installing translation runtime…'))
+        def install():
+            result=subprocess.run([sys.executable,'-m','pip','install','ctranslate2','sentencepiece','langid'],capture_output=True,text=True,timeout=240)
+            if result.returncode:raise RuntimeError(result.stderr[-500:])
+            return True
+        self._submit('translation-install',install)
 
     def _build_metadata_settings_view(self):
         page = QScrollArea()
@@ -5235,10 +5455,7 @@ class MusicPage(QWidget):
         lyric_files = [p for p in all_files if p.suffix.lower() in LYRIC_EXTENSIONS]
         audio_files = [p for p in all_files if p.suffix.lower() in AUDIO_EXTENSIONS]
 
-        # Same-folder LRC gets priority; otherwise fall back to any same-stem LRC.
-        by_stem = {}
-        for lp in lyric_files:
-            by_stem.setdefault(lp.stem.casefold(), []).append(lp)
+        lyric_index_data = index_lyrics(lyric_files)
 
         tracks = []
         for path in sorted(audio_files, key=lambda p: (p.name.casefold(), str(p).casefold())):
@@ -5261,13 +5478,8 @@ class MusicPage(QWidget):
                     info["cover_desc"] = TXT("本地封面", "Local cover")
                 except OSError:
                     pass
-            local_lrc = path.with_suffix(".lrc")
-            lrc = local_lrc if local_lrc.exists() else None
-            if lrc is None:
-                candidates = by_stem.get(path.stem.casefold(), [])
-                if candidates:
-                    lrc = candidates[0]
-            info["lyrics"] = _parse_lrc(lrc) if lrc else []
+            info["lyrics"], info["lyric_languages"], info["lyric_language"] = local_lyrics(
+                path, lyric_index_data, _parse_lrc, retain_single=True)
             key = self._track_key(path)
             info["favorite"] = bool(self.library_state.get("favorites", {}).get(key, False))
             info["category"] = str(self.library_state.get("categories", {}).get(key, ""))
@@ -5291,6 +5503,7 @@ class MusicPage(QWidget):
             self.select_track(match if match is not None else 0, autoplay=False)
         else:
             self.current_index = -1
+            self._sync_lyric_language_combo(None)
             self.current_lyrics = []
             self.hero_cover.clear()
             self.hero_title.setText(TXT("未选择歌曲", "No track selected"))
@@ -5928,6 +6141,39 @@ class MusicPage(QWidget):
             self._set_track_favorite(self.current_index, bool(checked))
             self._sync_hero_favorite()
 
+    def _sync_lyric_language_combo(self, track):
+        combo = self.lyric_language_combo
+        options = track.get("lyric_languages", {}) if track else {}
+        previous = combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.setToolTip(TXT("歌词语言", "Lyric language"))
+            if show_language_selector(options) or (track and track.get("online") and options):
+                english = APP_SETTINGS["language"] == "en"
+                for code in sorted(options, key=lambda c: ("@auto" in c,c)):
+                    label = TXT("原始歌词", "Original lyrics") if code == "original" else language_name(code.replace("@auto", ""), english)
+                    if "@auto" in code: label += TXT(" · 自动翻译", " · Automatic translation")
+                    combo.addItem(label, code)
+                combo.setCurrentIndex(combo.findData(track.get("lyric_language")))
+                combo.show()
+            else:
+                combo.hide()
+        finally:
+            combo.blockSignals(previous)
+
+    def _lyric_language_changed(self, index):
+        if index < 0 or not 0 <= self.current_index < len(self.tracks):
+            return
+        track = self.tracks[self.current_index]
+        code = self.lyric_language_combo.itemData(index)
+        options = track.get("lyric_languages", {})
+        if code not in options:
+            return
+        track["lyric_language"] = code
+        track["lyrics"] = self.current_lyrics = options[code]
+        self.current_lyric_index = lyric_index(self.current_lyrics, self.player.position())
+        self._update_lyric_roller(self.current_lyric_index)
+
     def select_track(self, index, autoplay=True):
         if index < 0 or index >= len(self.tracks):
             return
@@ -5950,15 +6196,22 @@ class MusicPage(QWidget):
             self._request_credits(track)
         self.current_lyrics = track.get("lyrics", [])
         self.current_lyric_index = -1
+        self._sync_lyric_language_combo(track)
         if track.get('online'):
             self._request_official_lyrics(track)
             self.current_lyrics = track.get('lyrics', [])
         self.player.stop()
         self.player.setSource(QUrl())
+        self._audio_after_lyrics = None
+        self._request_translation(track)
         if track.get("online") and autoplay:
-            self.play_btn.setEnabled(False)
-            self.scan_status.setText(TXT("正在获取歌曲并缓存…", "Fetching song into temporary cache…"))
-            self._submit("audio:" + str(self._selection_token) + ":" + track["cid"], self._online_job, dict(track))
+            if str(track['cid']) in self._lyric_pending:
+                self._audio_after_lyrics=self._selection_token
+                self.play_btn.setEnabled(False)
+                self.scan_status.setText(TXT('正在获取歌词…','Fetching lyrics…'))
+                QTimer.singleShot(3000,lambda token=self._selection_token:self._audio_lyrics_timeout(token))
+            else:
+                self._start_selected_audio(track)
         elif not track.get("online"):
             self.play_btn.setEnabled(True)
             self.player.setSource(QUrl.fromLocalFile(str(track["path"])))
@@ -6104,12 +6357,7 @@ class MusicPage(QWidget):
         self.current_time.setText(_format_ms(pos))
         self._save_recent_position()
 
-        idx = -1
-        for i, (stamp, _) in enumerate(self.current_lyrics):
-            if stamp <= pos:
-                idx = i
-            else:
-                break
+        idx = lyric_index(self.current_lyrics, pos)
         if idx != self.current_lyric_index:
             self.current_lyric_index = idx
             self._update_lyric_roller(idx)
@@ -6171,51 +6419,9 @@ class MusicPage(QWidget):
                 else:
                     slot_lines.append([])
 
-        for i, (lbl, lines) in enumerate(zip(self.lyric_labels, slot_lines)):
-            value = "\n".join(lines)
-            lbl.setText(value)
-
-            # One timestamp = one roller position. If two languages are present,
-            # they remain stacked inside this same position instead of consuming
-            # two separate lyric rows.
-            is_bilingual = len(lines) >= 2
-            dist = abs(i - 3)
-
-            if i == 3:
-                size = 20 if is_bilingual else 22
-                min_h = 72 if is_bilingual else 50
-                lbl.setMinimumHeight(min_h)
-                lbl.setStyleSheet(
-                    f"color:#f0f0f0; font-size:{size}px; font-weight:750; "
-                    "background:transparent; border:0;"
-                )
-            elif dist == 1:
-                size = 14 if is_bilingual else 16
-                lbl.setMinimumHeight(54 if is_bilingual else 34)
-                lbl.setStyleSheet(
-                    f"color:#8d8d8d; font-size:{size}px; font-weight:550; "
-                    "background:transparent; border:0;"
-                )
-            elif dist == 2:
-                size = 13 if is_bilingual else 14
-                lbl.setMinimumHeight(48 if is_bilingual else 34)
-                lbl.setStyleSheet(
-                    f"color:#565656; font-size:{size}px; "
-                    "background:transparent; border:0;"
-                )
-            else:
-                size = 12 if is_bilingual else 13
-                lbl.setMinimumHeight(44 if is_bilingual else 34)
-                lbl.setStyleSheet(
-                    f"color:#343434; font-size:{size}px; "
-                    "background:transparent; border:0;"
-                )
-
-        current_text = "\n".join(slot_lines[3]) if len(slot_lines) >= 4 else ""
+        self.lyric_roller.set_lyrics(self.current_lyrics, current, slot_lines[3])
+        current_text = "\n".join(slot_lines[3])
         self.desktop_lyrics.set_lyric(current_text)
-        if ACTIVE_THEME == "day":
-            for label in self.lyric_labels:
-                recolor_widget(label)
 
 
     def _toggle_desktop_lyrics(self, enabled):
@@ -6504,6 +6710,8 @@ class MusicWindow(QMainWindow):
         self.page.executor.shutdown(wait=False, cancel_futures=True)
         self.page.media_executor.shutdown(wait=False, cancel_futures=True)
         self.page.metadata_executor.shutdown(wait=False, cancel_futures=True)
+        self.page.lyric_executor.shutdown(wait=False,cancel_futures=True)
+        self.page.translation_executor.shutdown(wait=False,cancel_futures=True)
         # No pending workers use the SQLite connection; close it on the GUI
         # thread so Windows can safely release the file lock on exit.
         self.page.metadata_db.close()

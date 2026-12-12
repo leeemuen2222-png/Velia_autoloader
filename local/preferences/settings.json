@@ -13,7 +13,10 @@
     "y": 79
   },
   "daily_recommendation": {
-    "date": "2026-12-12",
-    "cid": "461162"
-  }
+    "date": "2026-12-13",
+    "cid": "048706"
+  },
+  "translation_download": true,
+  "translation_target": "zh",
+  "translation_source": "auto"
 }
